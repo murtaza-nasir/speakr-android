@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +34,10 @@ import androidx.compose.material.icons.automirrored.outlined.CallMerge
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
@@ -46,7 +51,9 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -113,6 +120,7 @@ import io.github.murtazanasir.speakr.ui.look.speakrLook
 
 enum class RecordingSort(val label: String) {
     NEWEST("Newest"),
+    MEETING_DATE("Meeting date"),
     OLDEST("Oldest"),
     LONGEST("Longest"),
     SHORTEST("Shortest"),
@@ -124,6 +132,7 @@ data class RecordingFilterState(
     val semanticSearch: Boolean = false,
     val sort: RecordingSort = RecordingSort.NEWEST,
     val folderId: Long? = null,
+    val onlyUnfiled: Boolean = false,
     val tagId: Long? = null,
     val tagIds: Set<Long> = emptySet(),
     val speakerName: String? = null,
@@ -145,7 +154,7 @@ data class RecordingFilterState(
         ).size + tagIds.size + (if (onlyAudioRemoved) 1 else 0)
 
     val hasActiveFilters: Boolean
-        get() = folderId != null || tagId != null || tagIds.isNotEmpty() || !speakerName.isNullOrBlank() ||
+        get() = folderId != null || onlyUnfiled || tagId != null || tagIds.isNotEmpty() || !speakerName.isNullOrBlank() ||
             !dateFrom.isNullOrBlank() || !dateTo.isNullOrBlank() || !statusFilter.isNullOrBlank() ||
             onlyInbox || onlyStarred || showArchived || onlySharedWithMe || onlyAudioRemoved
 }
@@ -162,12 +171,15 @@ fun applyRecordingFilters(
     val statusF = filter.statusFilter?.trim()?.lowercase().orEmpty()
 
     val filtered = items.filter { r ->
-        if (!filter.showArchived && r.isArchived) return@filter false
+        // Matches Speakr Web: archived recordings stay hidden in normal browsing,
+        // appear in Archive view, and surface with an Archived badge in search results.
+        if (!filter.showArchived && q.isEmpty() && r.isArchived) return@filter false
         if (filter.showArchived && !r.isArchived) return@filter false
         if (filter.onlyInbox && !r.isInbox) return@filter false
         if (filter.onlyStarred && !r.isHighlighted) return@filter false
         if (filter.onlySharedWithMe && !r.isShared) return@filter false
         if (filter.onlyAudioRemoved && !r.audioDeleted) return@filter false
+        if (filter.onlyUnfiled && r.folderId != null) return@filter false
         if (filter.folderId != null && r.folderId != filter.folderId) return@filter false
         if (requiredTags.isNotEmpty()) {
             val recTagIds = r.tags.map { it.id }.toSet()
@@ -195,6 +207,7 @@ fun applyRecordingFilters(
     }
     return when (filter.sort) {
         RecordingSort.NEWEST -> filtered.sortedByDescending { it.createdAt }
+        RecordingSort.MEETING_DATE -> filtered.sortedByDescending { it.meetingDate ?: it.createdAt }
         RecordingSort.OLDEST -> filtered.sortedBy { it.createdAt }
         RecordingSort.LONGEST -> filtered.sortedByDescending { it.audioDuration ?: 0.0 }
         RecordingSort.SHORTEST -> filtered.sortedBy { it.audioDuration ?: Double.MAX_VALUE }
@@ -213,6 +226,7 @@ fun RecordingsListPane(
     filter: RecordingFilterState,
     semanticHits: List<SearchHitDto>,
     semanticEnabled: Boolean,
+    isSearchingSemantic: Boolean = false,
     selectedRecordingId: Long?,
     multiSelection: Set<Long>,
     isSyncing: Boolean,
@@ -224,6 +238,8 @@ fun RecordingsListPane(
     onToggleMultiSelect: (Long) -> Unit,
     onClearMultiSelect: () -> Unit,
     onToggleStar: (Long) -> Unit,
+    onToggleInbox: (Long) -> Unit = {},
+    onBatchToggleInbox: (Set<Long>) -> Unit = {},
     onBatchArchive: (Set<Long>) -> Unit,
     onBatchDelete: (Set<Long>) -> Unit,
     onBatchTranscribe: (Set<Long>) -> Unit,
@@ -236,14 +252,17 @@ fun RecordingsListPane(
     onRefresh: () -> Unit,
     onRetryUploads: () -> Unit,
     onStartRecord: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
     val palette = speakrLook.palette
     val filtered = remember(recordings, filter) { applyRecordingFilters(recordings, filter) }
+    val inboxCount = remember(recordings) { recordings.count { it.isInbox && !it.isArchived } }
     var showSortMenu by remember { mutableStateOf(false) }
     var showFolderMenu by remember { mutableStateOf(false) }
     var showTagMenu by remember { mutableStateOf(false) }
     var showAdvancedFilters by remember { mutableStateOf(false) }
+    var showBatchOverflow by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -268,27 +287,58 @@ fun RecordingsListPane(
                     text = "${multiSelection.size} selected",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { onBatchMoveFolder(multiSelection) }) {
-                    Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move to folder")
-                }
-                IconButton(onClick = { onBatchEditTags(multiSelection) }) {
-                    Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = "Edit tags")
-                }
-                if (multiSelection.size >= 2) {
-                    IconButton(onClick = { onBatchMerge(multiSelection) }) {
-                        Icon(Icons.AutoMirrored.Outlined.CallMerge, contentDescription = "Merge recordings")
-                    }
-                }
-                IconButton(onClick = { onBatchTranscribe(multiSelection) }) {
-                    Icon(Icons.Outlined.GraphicEq, contentDescription = "Re-transcribe")
+                val selectedItems = recordings.filter { it.id in multiSelection }
+                val anySelectedInbox = selectedItems.any { it.isInbox }
+                val allSelectedArchived = selectedItems.isNotEmpty() && selectedItems.all { it.isArchived }
+                IconButton(onClick = { onBatchToggleInbox(multiSelection) }) {
+                    Icon(
+                        if (anySelectedInbox) Icons.Filled.Inbox else Icons.Outlined.Inbox,
+                        contentDescription = if (anySelectedInbox) "Mark as read" else "Move to inbox",
+                    )
                 }
                 IconButton(onClick = { onBatchArchive(multiSelection) }) {
-                    Icon(Icons.Outlined.Archive, contentDescription = "Archive")
+                    Icon(
+                        Icons.Outlined.Archive,
+                        contentDescription = if (allSelectedArchived) "Unarchive" else "Archive",
+                    )
                 }
                 IconButton(onClick = { onBatchDelete(multiSelection) }) {
                     Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = palette.danger)
+                }
+                Box {
+                    IconButton(onClick = { showBatchOverflow = true }) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "More batch actions")
+                    }
+                    DropdownMenu(expanded = showBatchOverflow, onDismissRequest = { showBatchOverflow = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Move to folder") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) },
+                            onClick = { showBatchOverflow = false; onBatchMoveFolder(multiSelection) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit tags") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, null) },
+                            onClick = { showBatchOverflow = false; onBatchEditTags(multiSelection) },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = { Text("Re-transcribe") },
+                            leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) },
+                            onClick = { showBatchOverflow = false; onBatchTranscribe(multiSelection) },
+                        )
+                        if (multiSelection.size >= 2) {
+                            DropdownMenuItem(
+                                text = { Text("Merge recordings") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CallMerge, null) },
+                                onClick = { showBatchOverflow = false; onBatchMerge(multiSelection) },
+                            )
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -438,14 +488,25 @@ fun RecordingsListPane(
                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 )
                 DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                    RecordingSort.entries.forEach { s ->
-                        DropdownMenuItem(
-                            text = { Text(s.label) },
-                            onClick = {
-                                onFilterChange(filter.copy(sort = s))
-                                showSortMenu = false
-                            },
-                        )
+                    val dateSorts = listOf(RecordingSort.NEWEST, RecordingSort.MEETING_DATE, RecordingSort.OLDEST)
+                    val durationSorts = listOf(RecordingSort.LONGEST, RecordingSort.SHORTEST)
+                    val alphaSorts = listOf(RecordingSort.TITLE)
+                    listOf(dateSorts, durationSorts, alphaSorts).forEachIndexed { groupIdx, group ->
+                        if (groupIdx > 0) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                        group.forEach { s ->
+                            DropdownMenuItem(
+                                text = { Text(s.label) },
+                                trailingIcon = if (filter.sort == s) {
+                                    { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = {
+                                    onFilterChange(filter.copy(sort = s))
+                                    showSortMenu = false
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -453,24 +514,53 @@ fun RecordingsListPane(
             val selectedFolder = folders.firstOrNull { it.id == filter.folderId }
             Box {
                 FilterChip(
-                    selected = selectedFolder != null,
+                    selected = selectedFolder != null || filter.onlyUnfiled,
                     onClick = { showFolderMenu = true },
-                    label = { Text(selectedFolder?.name ?: "Folder") },
+                    label = {
+                        Text(
+                            when {
+                                filter.onlyUnfiled -> "Unfiled"
+                                selectedFolder != null -> selectedFolder.name
+                                else -> "Folder"
+                            },
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 )
                 DropdownMenu(expanded = showFolderMenu, onDismissRequest = { showFolderMenu = false }) {
                     DropdownMenuItem(
                         text = { Text("All folders") },
+                        trailingIcon = if (filter.folderId == null && !filter.onlyUnfiled) {
+                            { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
+                        } else null,
                         onClick = {
-                            onFilterChange(filter.copy(folderId = null))
+                            onFilterChange(filter.copy(folderId = null, onlyUnfiled = false))
                             showFolderMenu = false
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text("Unfiled (no folder)") },
+                        trailingIcon = if (filter.onlyUnfiled) {
+                            { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
+                        } else null,
+                        onClick = {
+                            onFilterChange(filter.copy(folderId = null, onlyUnfiled = true))
+                            showFolderMenu = false
+                        },
+                    )
+                    if (folders.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                     folders.forEach { f ->
+                        val fColor = SpeakrColors.parseHex(f.color, SpeakrColors.FOLDER_FALLBACK)
                         DropdownMenuItem(
                             text = { Text("${f.name} (${f.totalRecordingCount})") },
+                            leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(fColor)) },
+                            trailingIcon = if (filter.folderId == f.id) {
+                                { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
                             onClick = {
-                                onFilterChange(filter.copy(folderId = f.id))
+                                onFilterChange(filter.copy(folderId = f.id, onlyUnfiled = false))
                                 showFolderMenu = false
                             },
                         )
@@ -490,7 +580,7 @@ fun RecordingsListPane(
             FilterChip(
                 selected = filter.onlyInbox,
                 onClick = { onFilterChange(filter.copy(onlyInbox = !filter.onlyInbox)) },
-                label = { Text("Inbox") },
+                label = { Text(if (inboxCount > 0) "Inbox ($inboxCount)" else "Inbox") },
                 leadingIcon = { Icon(Icons.Outlined.Inbox, contentDescription = null, modifier = Modifier.size(16.dp)) },
             )
             FilterChip(
@@ -523,14 +613,25 @@ fun RecordingsListPane(
                 DropdownMenu(expanded = showTagMenu, onDismissRequest = { showTagMenu = false }) {
                     DropdownMenuItem(
                         text = { Text("All tags") },
+                        trailingIcon = if (filter.tagId == null) {
+                            { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
+                        } else null,
                         onClick = {
                             onFilterChange(filter.copy(tagId = null))
                             showTagMenu = false
                         },
                     )
+                    if (tags.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                     tags.forEach { t ->
+                        val tColor = SpeakrColors.parseHex(t.color, SpeakrColors.TAG_FALLBACK)
                         DropdownMenuItem(
                             text = { Text(t.name) },
+                            leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(tColor)) },
+                            trailingIcon = if (filter.tagId == t.id) {
+                                { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
                             onClick = {
                                 onFilterChange(filter.copy(tagId = t.id))
                                 showTagMenu = false
@@ -547,6 +648,15 @@ fun RecordingsListPane(
                         },
                     )
                 }
+            }
+
+            if (filter.hasActiveFilters) {
+                FilterChip(
+                    selected = false,
+                    onClick = { onFilterChange(RecordingFilterState(query = filter.query, semanticSearch = filter.semanticSearch, sort = filter.sort)) },
+                    label = { Text("Clear") },
+                    leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                )
             }
         }
 
@@ -572,12 +682,16 @@ fun RecordingsListPane(
 
         // Semantic hits mode
         if (filter.semanticSearch && filter.query.trim().length >= 3) {
+            if (isSearchingSemantic) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (semanticHits.isEmpty()) {
+                if (semanticHits.isEmpty() && !isSearchingSemantic) {
                     item {
                         EmptyStateView(
                             icon = Icons.Outlined.AutoAwesome,
@@ -607,13 +721,25 @@ fun RecordingsListPane(
                                     modifier = Modifier.weight(1f),
                                 )
                                 hit.startTime?.let {
+                                    Spacer(Modifier.width(8.dp))
                                     StatusPill(text = formatDuration(it), tone = StatusTone.INFO)
                                 }
                             }
-                            if (!hit.snippet.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
+                            if (!hit.speaker.isNullOrBlank()) {
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = hit.snippet,
+                                    text = hit.speaker,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val snippetText = hit.displaySnippet
+                            if (!snippetText.isNullOrBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = snippetText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 3,
@@ -647,6 +773,7 @@ fun RecordingsListPane(
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -669,6 +796,7 @@ fun RecordingsListPane(
                         },
                         onLongClick = { onToggleMultiSelect(item.id) },
                         onToggleStar = { onToggleStar(item.id) },
+                        onToggleInbox = { onToggleInbox(item.id) },
                     )
                 }
                 item { Spacer(Modifier.height(16.dp)) }
@@ -779,7 +907,7 @@ private fun AdvancedFiltersSheet(
 
             SectionLabel("Status")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(null to "Any", "completed" to "Completed", "processing" to "Processing", "failed" to "Failed", "audio_only" to "Audio only")
+                listOf(null to "Any", "completed" to "Completed", "processing" to "Processing", "failed" to "Failed")
                     .forEach { (st, label) ->
                         FilterChip(
                             selected = statusFilter == st,
@@ -882,6 +1010,7 @@ private fun RecordingRowCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleStar: () -> Unit,
+    onToggleInbox: () -> Unit = {},
 ) {
     val palette = speakrLook.palette
     val containerColor = when {
@@ -890,7 +1019,7 @@ private fun RecordingRowCard(
         else -> MaterialTheme.colorScheme.surface
     }
     val borderColor = if (isActive || isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    val shape = RoundedCornerShape(14.dp)
+    val shape = speakrLook.cardShape
 
     Surface(
         modifier = Modifier
@@ -910,16 +1039,18 @@ private fun RecordingRowCard(
             ) {
                 if (selectionMode) {
                     Icon(
-                        imageVector = if (isChecked) Icons.Filled.CheckCircle else Icons.Outlined.CheckBox,
-                        contentDescription = null,
+                        imageVector = if (isChecked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = if (isChecked) "Selected" else "Not selected",
                         tint = if (isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp).size(20.dp),
+                        modifier = Modifier.padding(top = 2.dp).size(22.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = if (item.isInbox) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -957,16 +1088,42 @@ private fun RecordingRowCard(
                         }
                     }
                 }
-                IconButton(
-                    onClick = onToggleStar,
-                    modifier = Modifier.size(32.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = if (item.isHighlighted) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (item.isHighlighted) "Unstar" else "Star",
-                        tint = if (item.isHighlighted) palette.star else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    if (item.isInbox) {
+                        Surface(
+                            onClick = onToggleInbox,
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.infoContainer,
+                            border = BorderStroke(1.dp, palette.info.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Inbox,
+                                    contentDescription = "Mark as read",
+                                    tint = palette.info,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = onToggleStar,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (item.isHighlighted) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (item.isHighlighted) "Unstar" else "Star",
+                            tint = if (item.isHighlighted) palette.star else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -998,7 +1155,7 @@ private fun RecordingRowCard(
             if (!item.summaryPreview.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = item.summaryPreview.replace(Regex("[#*_`]"), "").trim(),
+                    text = item.summaryPreview.replace(Regex("[#*_`]"), "").replace(Regex("\\s+"), " ").trim(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -1013,6 +1170,12 @@ private fun RecordingRowCard(
             ) {
                 recordingStatusPill(item.status)?.let { (label, tone) ->
                     StatusPill(text = label, tone = tone)
+                }
+                if (item.isArchived) {
+                    StatusPill(text = "Archived", tone = StatusTone.NEUTRAL, icon = Icons.Outlined.Archive)
+                }
+                if (item.audioDeleted) {
+                    StatusPill(text = "Audio deleted", tone = StatusTone.NEUTRAL, icon = Icons.AutoMirrored.Outlined.VolumeOff)
                 }
                 if (!item.folderName.isNullOrBlank()) {
                     val fColor = SpeakrColors.parseHex(item.folderColor, SpeakrColors.FOLDER_FALLBACK)
@@ -1039,14 +1202,6 @@ private fun RecordingRowCard(
                     StatusPill(text = "+${item.tags.size - 3}", tone = StatusTone.NEUTRAL)
                 }
                 Spacer(Modifier.weight(1f, fill = false))
-                if (item.deletionExempt) {
-                    Icon(
-                        Icons.Outlined.Shield,
-                        contentDescription = "Protected from deletion",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
                 if (item.hasSummary) {
                     Icon(
                         Icons.Outlined.Summarize,
@@ -1088,7 +1243,6 @@ fun recordingStatusPill(status: String): Pair<String, StatusTone>? = when (statu
     "summarizing" -> "Summarizing" to StatusTone.PROCESSING
     "pending", "queued" -> "Queued" to StatusTone.PENDING
     "failed", "error" -> "Failed" to StatusTone.DANGER
-    "audio_only" -> "Audio only" to StatusTone.INFO
     else -> null
 }
 

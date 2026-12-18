@@ -218,6 +218,7 @@ internal fun AiPromptsSettingsPane(
 internal fun TemplatesSettingsPane(
     selectedKind: String,
     templates: List<PromptTemplateDto>,
+    autoExportEnabled: Boolean = false,
     onSelectKind: (String) -> Unit,
     onCreateTemplate: (kind: String, name: String, content: String, hotwords: String?) -> Unit,
     onUpdateTemplate: (id: Long, kind: String, name: String, content: String, hotwords: String?) -> Unit,
@@ -242,12 +243,12 @@ internal fun TemplatesSettingsPane(
         }
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                "summary" to "Transcript",
-                "initial_prompt" to "Initial Prompt",
-                "export" to "Export",
-                "naming" to "Naming",
-            ).forEach { (kind, label) ->
+            buildList {
+                add("summary" to "Transcript")
+                add("initial_prompt" to "Initial Prompt")
+                if (autoExportEnabled) add("export" to "Export")
+                add("naming" to "Naming")
+            }.forEach { (kind, label) ->
                 FilterChip(
                     selected = selectedKind == kind,
                     onClick = { onSelectKind(kind) },

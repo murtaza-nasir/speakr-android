@@ -2,8 +2,11 @@ package io.github.murtazanasir.speakr
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import io.github.murtazanasir.speakr.data.api.RecordingDto
 import io.github.murtazanasir.speakr.data.api.TagDto
+import io.github.murtazanasir.speakr.data.db.RecordingEntity
 import io.github.murtazanasir.speakr.data.repo.RecordingItem
+import io.github.murtazanasir.speakr.data.repo.mergeRecordingPatch
 import io.github.murtazanasir.speakr.ui.look.SpeakrColorScheme
 import io.github.murtazanasir.speakr.ui.look.SpeakrColors
 import io.github.murtazanasir.speakr.ui.look.SpeakrTokens
@@ -87,12 +90,83 @@ class SpeakrLogicTest {
         assertEquals(listOf(2L, 1L), applyRecordingFilters(sample, RecordingFilterState(sort = RecordingSort.LONGEST)).map { it.id })
         assertEquals(listOf(1L, 2L), applyRecordingFilters(sample, RecordingFilterState(sort = RecordingSort.SHORTEST)).map { it.id })
         assertEquals(listOf(1L), applyRecordingFilters(sample, RecordingFilterState(onlyStarred = true)).map { it.id })
+        assertEquals(listOf(1L), applyRecordingFilters(sample, RecordingFilterState(onlyInbox = true)).map { it.id })
+        assertEquals(listOf(1L), applyRecordingFilters(sample, RecordingFilterState(onlyUnfiled = true)).map { it.id })
         assertEquals(listOf(3L), applyRecordingFilters(sample, RecordingFilterState(showArchived = true)).map { it.id })
+        assertEquals(listOf(3L), applyRecordingFilters(sample, RecordingFilterState(query = "archived")).map { it.id })
         assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(folderId = 5)).map { it.id })
-        assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(query = "arch")).map { it.id })
+        assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(query = "architecture")).map { it.id })
+        assertEquals(listOf(3L, 2L), applyRecordingFilters(sample, RecordingFilterState(query = "arch")).map { it.id })
         assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(dateFrom = "2026-12-12", dateTo = "2026-12-12")).map { it.id })
         assertEquals(listOf(2L, 1L), applyRecordingFilters(sample, RecordingFilterState(tagIds = setOf(1L))).map { it.id })
         assertEquals(emptyList<Long>(), applyRecordingFilters(sample, RecordingFilterState(tagIds = setOf(1L, 99L))).map { it.id })
+    }
+
+    @Test
+    fun mergeRecordingPatch_preservesListFieldsOmittedFromServerPatchResponse() {
+        val existing = RecordingEntity(
+            id = 42L,
+            title = "MIS Program Rebranding",
+            status = "completed",
+            audioDuration = 3625.0,
+            fileSize = 18_000_000L,
+            createdAt = "2026-10-06T14:00:00Z",
+            updatedAt = "2026-10-06T14:05:00Z",
+            meetingDate = "2026-10-05",
+            participants = "Mehmet, Sue",
+            folderId = 7L,
+            folderName = "Faculty",
+            folderColor = "#10B981",
+            tagsJson = """[{"id":1,"name":"Important","color":"#2563EB"}]""",
+            hasTranscription = true,
+            hasSummary = true,
+            hasTranslation = false,
+            isInbox = true,
+            isHighlighted = true,
+            isArchived = false,
+            isShared = false,
+            keepAudioOnly = false,
+            deletionExempt = true,
+            audioDeleted = false,
+            ownerName = null,
+            sharePermission = null,
+            attachmentCount = 2,
+            summaryPreview = null,
+        )
+        // Mirrors actual PATCH /api/v1/recordings/<id> response which omits created_at, duration, tags, folder object
+        // while returning the full markdown `summary`
+        val partialPatch = RecordingDto(
+            id = 42L,
+            title = "MIS Program Rebranding",
+            summary = "## Minutes\n\nDetailed notes...",
+            isInbox = false,
+            isHighlighted = true,
+            isArchived = false,
+            folderId = 7L,
+            updatedAt = "2026-12-18T17:10:00Z",
+        )
+
+        val merged = mergeRecordingPatch(existing, partialPatch)
+        assertFalse(merged.isInbox)
+        assertEquals("2026-10-06T14:00:00Z", merged.createdAt)
+        assertEquals(3625.0, merged.audioDuration!!, 0.001)
+        assertEquals("Faculty", merged.folderName)
+        assertEquals("#10B981", merged.folderColor)
+        assertEquals(existing.tagsJson, merged.tagsJson)
+        assertTrue(merged.hasTranscription)
+        assertTrue(merged.hasSummary)
+        assertEquals(2, merged.attachmentCount)
+        assertEquals(null, merged.summaryPreview)
+        assertEquals("2026-12-18T17:10:00Z", merged.updatedAt)
+    }
+
+    @Test
+    fun recordingDto_detectsAudioAvailableFalseAndAudioDeletedAt() {
+        assertEquals(true, RecordingDto(id = 74, audioAvailable = false).isAudioRemoved)
+        assertEquals(true, RecordingDto(id = 75, audioDeletedAt = "2026-05-30T02:00:00Z").isAudioRemoved)
+        assertEquals(true, RecordingDto(id = 76, audioDeleted = true).isAudioRemoved)
+        assertEquals(false, RecordingDto(id = 77, audioAvailable = true).isAudioRemoved)
+        assertEquals(false, RecordingDto(id = 78).isAudioRemoved)
     }
 
     private fun sampleRec(

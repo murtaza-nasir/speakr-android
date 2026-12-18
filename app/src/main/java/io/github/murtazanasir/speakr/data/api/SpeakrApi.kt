@@ -348,7 +348,6 @@ class SpeakrApi(
         isInbox: Boolean? = null,
         isHighlighted: Boolean? = null,
         isArchived: Boolean? = null,
-        deletionExempt: Boolean? = null,
         idempotencyKey: String? = null,
     ): RecordingDto {
         val payload = buildJsonObject {
@@ -360,7 +359,6 @@ class SpeakrApi(
             isInbox?.let { put("is_inbox", it) }
             isHighlighted?.let { put("is_highlighted", it) }
             isArchived?.let { put("is_archived", it) }
-            deletionExempt?.let { put("deletion_exempt", it) }
         }
         val headers = idempotencyKey?.let { mapOf("Idempotency-Key" to it) } ?: emptyMap()
         val (_, raw) = executeRaw("PATCH", "/recordings/$id", jsonBody = payload.toString(), headers = headers)
@@ -789,31 +787,6 @@ class SpeakrApi(
                 })
             }
         }.toString()
-    }
-
-    suspend fun listInquireSessions(): List<InquireSessionDto> = runCatching {
-        val (_, raw) = executeRaw("GET", "/inquire/sessions")
-        decodeList<InquireSessionDto>(raw, "sessions")
-    }.getOrDefault(emptyList())
-
-    suspend fun createInquireSession(
-        sessionName: String,
-        folderIds: List<Long> = emptyList(),
-        tagIds: List<Long> = emptyList(),
-        speakers: List<String> = emptyList(),
-        dateFrom: String? = null,
-        dateTo: String? = null,
-    ): InquireSessionDto {
-        val payload = buildJsonObject {
-            put("session_name", sessionName)
-            if (folderIds.isNotEmpty()) put("folder_ids", buildJsonArray { folderIds.forEach { add(JsonPrimitive(it)) } })
-            if (tagIds.isNotEmpty()) put("tag_ids", buildJsonArray { tagIds.forEach { add(JsonPrimitive(it)) } })
-            if (speakers.isNotEmpty()) put("speakers", buildJsonArray { speakers.forEach { add(JsonPrimitive(it)) } })
-            dateFrom?.takeIf { it.isNotBlank() }?.let { put("date_from", it) }
-            dateTo?.takeIf { it.isNotBlank() }?.let { put("date_to", it) }
-        }
-        val (_, raw) = executeRaw("POST", "/inquire/sessions", jsonBody = payload.toString())
-        return decodeEntity(raw, "session")
     }
 
     suspend fun search(

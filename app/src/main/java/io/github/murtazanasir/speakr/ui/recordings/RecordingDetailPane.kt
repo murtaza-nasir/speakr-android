@@ -33,11 +33,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
@@ -164,7 +166,7 @@ fun RecordingDetailPane(
     onOpenAttachment: (String, String) -> Unit,
     onOpenExportTranscript: () -> Unit = {},
     onDeleteEvent: (Long) -> Unit = {},
-    onUpdateMetadata: (meetingDate: String?, participants: String?, deletionExempt: Boolean) -> Unit = { _, _, _ -> },
+    onUpdateMetadata: (meetingDate: String?, participants: String?) -> Unit = { _, _ -> },
     onResetStatus: () -> Unit = {},
     onCopyText: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -209,10 +211,19 @@ fun RecordingDetailPane(
                 else -> null
             },
             actions = {
+                if (layout.showTwoPaneListDetail) {
+                    IconButton(onClick = onToggleInbox) {
+                        Icon(
+                            if (recording.isInbox) Icons.Filled.Inbox else Icons.Outlined.Inbox,
+                            contentDescription = if (recording.isInbox) "Mark as read" else "Move to inbox",
+                            tint = if (recording.isInbox) palette.info else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 IconButton(onClick = onToggleStar) {
                     Icon(
                         if (recording.isHighlighted) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = "Star",
+                        contentDescription = if (recording.isHighlighted) "Unstar" else "Star",
                         tint = if (recording.isHighlighted) palette.star else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -224,16 +235,27 @@ fun RecordingDetailPane(
                         Icon(Icons.Outlined.MoreVert, contentDescription = "More actions")
                     }
                     DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                        // Group 1: Status & Triage
                         DropdownMenuItem(
-                            text = { Text("Rename title") },
-                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                            onClick = { showOverflow = false; onOpenRename() },
+                            text = { Text(if (recording.isInbox) "Mark as read" else "Move to inbox") },
+                            leadingIcon = {
+                                Icon(
+                                    if (recording.isInbox) Icons.Filled.Inbox else Icons.Outlined.Inbox,
+                                    null,
+                                    tint = if (recording.isInbox) palette.info else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            onClick = { showOverflow = false; onToggleInbox() },
                         )
                         DropdownMenuItem(
-                            text = { Text("Regenerate AI title") },
-                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) },
-                            onClick = { showOverflow = false; onRegenerateTitle() },
+                            text = { Text(if (recording.isArchived) "Unarchive" else "Archive") },
+                            leadingIcon = { Icon(Icons.Outlined.Archive, null) },
+                            onClick = { showOverflow = false; onToggleArchive() },
                         )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Group 2: Organize & Title
                         DropdownMenuItem(
                             text = { Text("Move to folder") },
                             leadingIcon = { Icon(Icons.Outlined.Folder, null) },
@@ -245,6 +267,20 @@ fun RecordingDetailPane(
                             onClick = { showOverflow = false; onOpenTags() },
                         )
                         DropdownMenuItem(
+                            text = { Text("Rename title") },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                            onClick = { showOverflow = false; onOpenRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Regenerate AI title") },
+                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) },
+                            onClick = { showOverflow = false; onRegenerateTitle() },
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Group 3: Transcript & Processing
+                        DropdownMenuItem(
                             text = { Text("Identify speakers") },
                             leadingIcon = { Icon(Icons.Outlined.RecordVoiceOver, null) },
                             onClick = { showOverflow = false; onOpenSpeakers(null) },
@@ -254,21 +290,17 @@ fun RecordingDetailPane(
                             leadingIcon = { Icon(Icons.Outlined.Translate, null) },
                             onClick = { showOverflow = false; onOpenTranslate() },
                         )
-                        DropdownMenuItem(
-                            text = { Text("Re-transcribe audio") },
-                            leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) },
-                            onClick = { showOverflow = false; onRetranscribe() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (recording.isInbox) "Remove from Inbox" else "Move to Inbox") },
-                            leadingIcon = { Icon(Icons.Outlined.Inbox, null) },
-                            onClick = { showOverflow = false; onToggleInbox() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (recording.isArchived) "Unarchive" else "Archive") },
-                            leadingIcon = { Icon(Icons.Outlined.Archive, null) },
-                            onClick = { showOverflow = false; onToggleArchive() },
-                        )
+                        if (!recording.audioDeleted) {
+                            DropdownMenuItem(
+                                text = { Text("Re-transcribe audio") },
+                                leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) },
+                                onClick = { showOverflow = false; onRetranscribe() },
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Group 4: Destructive
                         if (!recording.audioDeleted) {
                             DropdownMenuItem(
                                 text = { Text("Delete audio (keep transcript)") },
@@ -286,6 +318,47 @@ fun RecordingDetailPane(
             },
         )
 
+        // Compact-phone Inbox triage strip: keeps the top bar uncluttered while making new
+        // recordings unmistakable and one-tap to mark as read.
+        AnimatedVisibility(
+            visible = !layout.showTwoPaneListDetail && recording.isInbox,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.infoContainer.copy(alpha = 0.7f))
+                        .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Inbox,
+                        contentDescription = null,
+                        tint = palette.info,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "In Inbox",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.onInfoContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onToggleInbox,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) {
+                        Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.info)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Mark as read", color = palette.info, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
         // Live processing banner whenever this recording has a queued/active job
         LiveProcessingBanner(
             activeJob = activeJob,
@@ -296,8 +369,33 @@ fun RecordingDetailPane(
         // Sticky audio player: automatically collapses to a compact 1-line strip while the
         // soft keyboard is visible so Notes & Summary editing gets maximum vertical writing space.
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        if (!recording.audioDeleted) {
+        if (recording.audioDeleted) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.VolumeOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Audio removed · Transcript and summary preserved",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        } else {
             val segments = detail?.transcript?.segments.orEmpty()
+            val durationFallback = recording.audioDuration?.takeIf { it > 0.0 }
+                ?: segments.lastOrNull()?.endSec?.takeIf { it > 0.0 }
+                ?: 0.0
             val speakerIndexMap = remember(segments) {
                 SpeakrColors.speakerIndex(segments.mapNotNull { it.speaker })
             }
@@ -306,7 +404,7 @@ fun RecordingDetailPane(
                     isThisPlaying = isThisPlaying,
                     playbackState = playbackState,
                     positionMsFlow = positionMsFlow,
-                    durationFallbackSec = recording.audioDuration ?: 0.0,
+                    durationFallbackSec = durationFallback,
                     onPlayOrToggle = {
                         if (isThisPlaying) onTogglePlayPause() else onPlayOrSeek(null)
                     },
@@ -319,13 +417,13 @@ fun RecordingDetailPane(
                     isThisPlaying = isThisPlaying,
                     playbackState = playbackState,
                     positionMsFlow = positionMsFlow,
-                    durationFallbackSec = recording.audioDuration ?: 0.0,
+                    durationFallbackSec = durationFallback,
                     onPlayOrToggle = {
                         if (isThisPlaying) onTogglePlayPause() else onPlayOrSeek(null)
                     },
                     onSeekFraction = { frac ->
                         if (isThisPlaying) onSeekFraction(frac)
-                        else onPlayOrSeek((recording.audioDuration ?: 0.0) * frac)
+                        else onPlayOrSeek(durationFallback * frac)
                     },
                     onSkipSec = onSkipSec,
                     onSelectSpeed = onSelectSpeed,
@@ -735,6 +833,15 @@ private fun AudioPlayerCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        if (isThisPlaying && !playbackState.error.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = playbackState.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = speakrLook.palette.danger,
+            )
+        }
     }
 }
 
@@ -778,6 +885,12 @@ private fun LiveProcessingBanner(
                 .fillMaxWidth()
                 .background(palette.rowSelected),
         ) {
+            val jobIcon = when {
+                activeJob?.jobType?.contains("summar", ignoreCase = true) == true ||
+                    recordingStatus.equals("summarizing", ignoreCase = true) -> Icons.Outlined.AutoAwesome
+                activeJob?.jobType?.contains("translat", ignoreCase = true) == true -> Icons.Outlined.Translate
+                else -> Icons.Outlined.GraphicEq
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -785,10 +898,11 @@ private fun LiveProcessingBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
+                Icon(
+                    imageVector = jobIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -872,7 +986,7 @@ private fun DetailTabBody(
     onOpenAttachment: (String, String) -> Unit,
     onOpenExportTranscript: () -> Unit,
     onDeleteEvent: (Long) -> Unit,
-    onUpdateMetadata: (meetingDate: String?, participants: String?, deletionExempt: Boolean) -> Unit,
+    onUpdateMetadata: (meetingDate: String?, participants: String?) -> Unit,
     onResetStatus: () -> Unit,
     onOpenReprocess: () -> Unit,
     onOpenFolders: () -> Unit,

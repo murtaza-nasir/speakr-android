@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Summarize
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -244,8 +245,8 @@ fun SummaryTabContent(
             }
             SpeakrActionPill(
                 label = if (isGenerating) "Generating…" else if (summary.isBlank()) "Generate" else "Regenerate",
-                icon = Icons.Outlined.Refresh,
-                loading = isGenerating,
+                icon = if (isGenerating) Icons.Outlined.AutoAwesome else Icons.Outlined.Refresh,
+                loading = false,
                 enabled = !isGenerating,
                 onClick = onRegenerate,
             )
@@ -256,28 +257,12 @@ fun SummaryTabContent(
                 CircularProgressIndicator()
             }
         } else if (summary.isBlank() && isGenerating) {
-            SpeakrCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = activeJob?.stageDetail?.takeIf { it.isNotBlank() }
-                                ?: "Generating AI summary…",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "This screen updates automatically as soon as it's ready.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            // Single-indicator rule: LiveProcessingBanner above already animates progress + Cancel.
+            EmptyStateView(
+                icon = Icons.Outlined.AutoAwesome,
+                title = "Summary in progress",
+                subtitle = "Your AI summary will appear here automatically once ready.",
+            )
         } else if (summary.isBlank()) {
             EmptyStateView(
                 icon = Icons.Outlined.Summarize,
@@ -650,33 +635,13 @@ fun TranscriptTabContent(
         } else if (segments.isEmpty()) {
             val rawText = activeTranscript?.content ?: activeTranscript?.raw.orEmpty()
             if (rawText.isBlank() && (isTranscribing || isTranslating)) {
-                Box(
-                    modifier = Modifier.fillMaxSize().padding(20.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SpeakrCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = activeJob?.stageDetail?.takeIf { it.isNotBlank() }
-                                        ?: if (isTranslating) "Translating transcript…" else "Transcribing audio…",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "The transcript will appear automatically as soon as it finishes.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
+                // Single-indicator rule: LiveProcessingBanner above already animates progress + Cancel.
+                EmptyStateView(
+                    icon = if (isTranslating) Icons.Outlined.Translate else Icons.Outlined.GraphicEq,
+                    title = if (isTranslating) "Translation in progress" else "Transcription in progress",
+                    subtitle = "The transcript will appear here automatically as soon as it finishes.",
+                    modifier = Modifier.fillMaxSize(),
+                )
             } else if (rawText.isBlank()) {
                 EmptyStateView(
                     icon = Icons.Outlined.Description,
@@ -1270,7 +1235,7 @@ fun DetailsTabContent(
     recording: RecordingItem,
     onOpenFolders: () -> Unit,
     onOpenTags: () -> Unit,
-    onUpdateMetadata: (meetingDate: String?, participants: String?, deletionExempt: Boolean) -> Unit = { _, _, _ -> },
+    onUpdateMetadata: (meetingDate: String?, participants: String?) -> Unit = { _, _ -> },
     onOpenReprocess: () -> Unit = {},
     onResetStatus: () -> Unit = {},
 ) {
@@ -1280,12 +1245,8 @@ fun DetailsTabContent(
     var participants by remember(recording.id, recording.participants) {
         mutableStateOf(recording.participants.orEmpty())
     }
-    var deletionExempt by remember(recording.id, recording.deletionExempt) {
-        mutableStateOf(recording.deletionExempt)
-    }
     val metaDirty = meetingDate != recording.meetingDate?.substringBefore("T").orEmpty() ||
-        participants != recording.participants.orEmpty() ||
-        deletionExempt != recording.deletionExempt
+        participants != recording.participants.orEmpty()
 
     Column(
         modifier = Modifier
@@ -1312,14 +1273,13 @@ fun DetailsTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SectionLabel("Metadata & Retention")
+                SectionLabel("Meeting Metadata")
                 if (metaDirty) {
                     Button(
                         onClick = {
                             onUpdateMetadata(
                                 meetingDate.trim().takeIf { it.isNotBlank() },
                                 participants.trim().takeIf { it.isNotBlank() },
-                                deletionExempt,
                             )
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -1346,32 +1306,6 @@ fun DetailsTabContent(
                 modifier = Modifier.fillMaxWidth(),
                 shape = speakrLook.fieldShape,
             )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Protect from auto-deletion", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Exempt this recording from retention cleanup",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = deletionExempt,
-                    onCheckedChange = {
-                        deletionExempt = it
-                        onUpdateMetadata(
-                            meetingDate.trim().takeIf { s -> s.isNotBlank() },
-                            participants.trim().takeIf { s -> s.isNotBlank() },
-                            it,
-                        )
-                    },
-                )
-            }
         }
 
         SpeakrCard(modifier = Modifier.fillMaxWidth()) {

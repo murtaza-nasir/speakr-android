@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="AGPL v3" src="https://img.shields.io/badge/License-AGPL_v3-blue.svg"></a>
-  <a href="https://github.com/murtaza-nasir/speakr-android/releases/latest"><img alt="Latest Version" src="https://img.shields.io/badge/version-0.1.0-brightgreen.svg"></a>
+  <a href="https://github.com/murtaza-nasir/speakr-android/releases/latest"><img alt="Latest Version" src="https://img.shields.io/badge/version-0.1.1-brightgreen.svg"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DDC84.svg">
 </p>
 

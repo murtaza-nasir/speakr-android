@@ -63,7 +63,7 @@ Interactive buttons must follow one of five canonical styles:
 
 - **Text fields (`OutlinedTextField`)**: Always set `shape = speakrLook.fieldShape` (`10 dp` Classic / `14 dp` Material).
 - **Selector rows (`SpeakrSelectorRow`)**: Single canonical clickable row for dropdown and dialog pickers (Folder, Spoken language, Default transcription language, AI output language). Minimum `48 dp` height, `speakrLook.fieldShape`, `surfaceContainerLow` fill, `1 dp` `outlineVariant` border, `18 dp` leading icon, `labelSmall` caption + `bodyMedium` value, and `18 dp` `ExpandMore` chevron.
-- **Segmented controls (`SingleChoiceSegmentedButtonRow`)**: Used for mutually exclusive 2 to 3 choice sets (Style, Theme, Scope, Search Mode, Share tab, Speaker count mode).
+- **Segmented controls (`SingleChoiceSegmentedButtonRow`)**: Used for mutually exclusive 2 to 3 choice sets (Style, Theme, Organize sub-tabs, Share tab, Speaker count mode).
 - **Scrollable chip and tab rows (`HorizontalScrollFadeRow`)**: Every horizontally scrolling strip (Recordings filter chips, Detail tab bar, Transcript toolbar, Rich Markdown formatting toolbar) must wrap in `HorizontalScrollFadeRow` with matching `fadeColor` so off-screen items display a subtle fade and tappable scroll chevrons.
 - **Pills**: Use `StatusPill`, `SpeakerPill`, and `TagPill` from `SpeakrComponents.kt`.
 
@@ -78,3 +78,4 @@ Interactive buttons must follow one of five canonical styles:
 - **Rich Markdown editor (`RichMarkdownEditor`)**: Shared across Live Meeting Notes, Personal Notes, and Summary Edit. Uses `speakrLook.cardShape`, `HorizontalScrollFadeRow`, `SpeakrActionPill` (`Preview` / `Edit`), initial cursor at `TextRange(0)`, full-screen dialog expansion, and `.imePadding()`.
 - **Audio player (`AudioPlayerCard` / `CompactInlineAudioStrip`)**: Automatically collapses to a compact single-line strip whenever `WindowInsets.ime` is visible so writing panes keep full vertical space.
 - **Modal bottom sheets**: Use `SpeakrSheetHeader` (`titleLarge` title + optional trailing `TextButton`), `20 dp` horizontal padding, and `12 dp` vertical spacing.
+- **Overflow and picker menus (`DropdownMenu`)**: Group multi-action menus by intent with `HorizontalDivider(outlineVariant)` between groups (e.g. Status & Triage -> Organize & Title -> Transcript & Processing -> Destructive), always isolating destructive actions at the bottom. Separate reset/all options (`All folders`, `Unfiled`, `All tags`) from user items with a divider, and mark the active selection with a trailing primary `Check` icon.

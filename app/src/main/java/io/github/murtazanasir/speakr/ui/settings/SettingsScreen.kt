@@ -101,7 +101,7 @@ enum class SettingsSection(
     APPEARANCE("Appearance & Theme", "Classic / Material look, 6 Speakr color schemes, Dark mode", Icons.Outlined.Palette),
     RECORDING("Recording & Audio", "Audio quality, Wi-Fi upload, wake lock, silence monitor", Icons.Outlined.Mic),
     AI_PROMPTS("AI Prompts & Preferences", "Default summary & title prompts, languages, auto actions", Icons.Outlined.AutoAwesome),
-    TEMPLATES("Templates", "Transcript, initial prompt, export, and naming templates", Icons.Outlined.Description),
+    TEMPLATES("Templates", "Transcript, initial prompt, and naming templates", Icons.Outlined.Description),
     QUEUE("Processing Queue", "Live jobs, retry, cancel, clear completed or failed", Icons.Outlined.Queue),
     INTEGRATIONS("Tokens, Webhooks & Shares", "API tokens, webhook deliveries & replay, shares overview", Icons.Outlined.Key),
     ACCOUNT("Account & Storage", "Profile, storage quota, usage budgets, server info, sign out", Icons.Outlined.Person),
@@ -150,7 +150,6 @@ fun SettingsScreen(
     onWifiOnlyChange: (Boolean) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
     onSilenceWarningChange: (Boolean) -> Unit,
-    onAutoSummarizeServerChange: (Boolean) -> Unit,
     onSaveAccountFields: (
         name: String?,
         jobTitle: String?,
@@ -190,6 +189,7 @@ fun SettingsScreen(
     val layout = LocalAdaptiveLayout.current
     var activeSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     var categoriesSidebarCollapsed by rememberSaveable { mutableStateOf(false) }
+    val categoriesScrollState = rememberScrollState()
     LaunchedEffect(deepLinkNonce) {
         if (deepLinkSection != null && deepLinkNonce > 0) {
             activeSection = deepLinkSection
@@ -212,6 +212,7 @@ fun SettingsScreen(
                     tags = tags,
                     speakers = speakers,
                     connector = connector,
+                    autoProcessingEnabled = capabilities.autoProcessingEnabled,
                     initialSubTab = deepLinkOrganizeTab,
                     onSaveFolder = onSaveFolder,
                     onDeleteFolder = onDeleteFolder,
@@ -345,12 +346,6 @@ fun SettingsScreen(
                             checked = prefs.silenceWarningEnabled,
                             onCheckedChange = onSilenceWarningChange,
                         )
-                        SettingSwitchRow(
-                            title = "Auto-summarization (server account)",
-                            subtitle = "Automatically generate an AI summary after transcription",
-                            checked = userProfile?.autoSummarization ?: true,
-                            onCheckedChange = onAutoSummarizeServerChange,
-                        )
                     }
                 }
 
@@ -362,6 +357,7 @@ fun SettingsScreen(
                 SettingsSection.TEMPLATES -> TemplatesSettingsPane(
                     selectedKind = selectedTemplateKind,
                     templates = templates,
+                    autoExportEnabled = capabilities.autoExportEnabled,
                     onSelectKind = onSelectTemplateKind,
                     onCreateTemplate = onCreateTemplate,
                     onUpdateTemplate = onUpdateTemplate,
@@ -456,7 +452,7 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(categoriesScrollState)
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -484,7 +480,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(categoriesScrollState)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

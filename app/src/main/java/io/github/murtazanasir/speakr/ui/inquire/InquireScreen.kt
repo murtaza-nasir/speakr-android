@@ -33,10 +33,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -49,9 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,7 +65,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.murtazanasir.speakr.data.api.InquireSessionDto
 import io.github.murtazanasir.speakr.data.db.FolderEntity
 import io.github.murtazanasir.speakr.data.db.SpeakerEntity
 import io.github.murtazanasir.speakr.data.db.TagEntity
@@ -103,46 +97,34 @@ fun InquireScreen(
     folders: List<FolderEntity>,
     tags: List<TagEntity>,
     speakers: List<SpeakerEntity> = emptyList(),
-    sessions: List<InquireSessionDto> = emptyList(),
     recordingTitlesById: Map<Long, String> = emptyMap(),
-    scope: String,
-    mode: String = "auto",
     selectedFolderId: Long?,
     selectedTagIds: Set<Long>,
     selectedSpeakers: Set<String> = emptySet(),
     dateFrom: String = "",
     dateTo: String = "",
-    onScopeChange: (String) -> Unit,
-    onModeChange: (String) -> Unit = {},
     onFolderChange: (Long?) -> Unit,
     onToggleTag: (Long) -> Unit,
     onToggleSpeaker: (String) -> Unit = {},
     onDateRangeChange: (from: String, to: String) -> Unit = { _, _ -> },
-    onSaveSession: (String) -> Unit = {},
-    onLoadSession: (InquireSessionDto) -> Unit = {},
     onAsk: (String) -> Unit,
     onClearChat: () -> Unit,
     onOpenCitation: (recordingId: Long, startSec: Double?) -> Unit,
 ) {
     val layout = LocalAdaptiveLayout.current
     var showFiltersSheet by remember { mutableStateOf(false) }
-    var showSessionsSheet by remember { mutableStateOf(false) }
     // Collapsed by default on foldables/tablets so the Ambrose conversation gets full width
     var filtersSidebarOpen by rememberSaveable { mutableStateOf(false) }
     var pickingDateField by remember { mutableStateOf<String?>(null) } // "from" or "to"
 
-    val activeFilterCount = remember(scope, mode, selectedFolderId, selectedTagIds, selectedSpeakers, dateFrom, dateTo) {
-        (if (scope != "all") 1 else 0) +
-            (if (mode != "auto") 1 else 0) +
-            (if (selectedFolderId != null) 1 else 0) +
+    val activeFilterCount = remember(selectedFolderId, selectedTagIds, selectedSpeakers, dateFrom, dateTo) {
+        (if (selectedFolderId != null) 1 else 0) +
             selectedTagIds.size +
             selectedSpeakers.size +
             (if (dateFrom.isNotBlank() || dateTo.isNotBlank()) 1 else 0)
     }
 
     val resetAllFilters: () -> Unit = {
-        onScopeChange("all")
-        onModeChange("auto")
         onFolderChange(null)
         selectedTagIds.toList().forEach { onToggleTag(it) }
         selectedSpeakers.toList().forEach { onToggleSpeaker(it) }
@@ -151,8 +133,6 @@ fun InquireScreen(
 
     val filterControls: @Composable () -> Unit = {
         AmbroseFiltersPanel(
-            scope = scope,
-            mode = mode,
             folders = folders,
             tags = tags,
             speakers = speakers,
@@ -162,8 +142,6 @@ fun InquireScreen(
             dateFrom = dateFrom,
             dateTo = dateTo,
             activeFilterCount = activeFilterCount,
-            onScopeChange = onScopeChange,
-            onModeChange = onModeChange,
             onFolderChange = onFolderChange,
             onToggleTag = onToggleTag,
             onToggleSpeaker = onToggleSpeaker,
@@ -199,9 +177,6 @@ fun InquireScreen(
                         }
                     },
                 )
-                IconButton(onClick = { showSessionsSheet = true }) {
-                    Icon(Icons.Outlined.History, contentDescription = "Saved sessions")
-                }
                 if (turns.isNotEmpty()) {
                     IconButton(onClick = onClearChat) {
                         Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear conversation")
@@ -242,8 +217,6 @@ fun InquireScreen(
                 headerContent = if (activeFilterCount > 0 && (!layout.showTwoPaneListDetail || !filtersSidebarOpen)) {
                     {
                         ActiveFilterSummaryStrip(
-                            scope = scope,
-                            mode = mode,
                             folderName = folders.firstOrNull { it.id == selectedFolderId }?.name,
                             tagCount = selectedTagIds.size,
                             speakerCount = selectedSpeakers.size,
@@ -347,78 +320,11 @@ fun InquireScreen(
             DatePicker(state = pickerState)
         }
     }
-
-    if (showSessionsSheet) {
-        var newSessionName by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { showSessionsSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                SpeakrSheetHeader(
-                    title = "Saved Ambrose Sessions",
-                    onDone = { showSessionsSheet = false },
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = newSessionName,
-                        onValueChange = { newSessionName = it },
-                        label = { Text("Save current filters as...") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = speakrLook.fieldShape,
-                    )
-                    Button(
-                        onClick = {
-                            onSaveSession(newSessionName.trim())
-                            newSessionName = ""
-                        },
-                        enabled = newSessionName.isNotBlank(),
-                    ) { Text("Save") }
-                }
-                if (sessions.isEmpty()) {
-                    Text(
-                        "No saved sessions yet. Save your active scope, folders, tags, and speaker filters for one-tap reuse.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    sessions.forEach { sess ->
-                        SpeakrCard(
-                            onClick = {
-                                onLoadSession(sess)
-                                showSessionsSheet = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(sess.sessionName ?: "Session #${sess.id}", style = MaterialTheme.typography.titleSmall)
-                            sess.lastUsed?.let {
-                                Text(
-                                    "Last used ${it.substringBefore("T")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(18.dp))
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AmbroseFiltersPanel(
-    scope: String,
-    mode: String,
     folders: List<FolderEntity>,
     tags: List<TagEntity>,
     speakers: List<SpeakerEntity>,
@@ -428,8 +334,6 @@ private fun AmbroseFiltersPanel(
     dateFrom: String,
     dateTo: String,
     activeFilterCount: Int,
-    onScopeChange: (String) -> Unit,
-    onModeChange: (String) -> Unit,
     onFolderChange: (Long?) -> Unit,
     onToggleTag: (Long) -> Unit,
     onToggleSpeaker: (String) -> Unit,
@@ -464,38 +368,6 @@ private fun AmbroseFiltersPanel(
         }
     }
 
-    // Scope & Search Mode (clean segmented controls)
-    SpeakrCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-        SectionLabel("Scope")
-        Spacer(Modifier.height(8.dp))
-        val scopes = listOf("all" to "All", "own" to "Mine", "shared" to "Shared")
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            scopes.forEachIndexed { idx, (id, label) ->
-                SegmentedButton(
-                    selected = scope == id,
-                    onClick = { onScopeChange(id) },
-                    shape = SegmentedButtonDefaults.itemShape(idx, scopes.size),
-                    icon = {},
-                ) { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        SectionLabel("Search Mode")
-        Spacer(Modifier.height(8.dp))
-        val modes = listOf("auto" to "Auto", "rag" to "Fast", "agent" to "Deep")
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            modes.forEachIndexed { idx, (id, label) ->
-                SegmentedButton(
-                    selected = mode == id,
-                    onClick = { onModeChange(id) },
-                    shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
-                    icon = {},
-                ) { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
-            }
-        }
-    }
-
     // Folder & Tags
     if (folders.isNotEmpty() || tags.isNotEmpty()) {
         SpeakrCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
@@ -514,10 +386,13 @@ private fun AmbroseFiltersPanel(
                         DropdownMenuItem(
                             text = { Text("All folders") },
                             trailingIcon = if (selectedFolderId == null) {
-                                { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
+                                { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
                             } else null,
                             onClick = { onFolderChange(null); folderMenuExpanded = false },
                         )
+                        if (folders.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                         folders.forEach { folder ->
                             val dot = SpeakrColors.parseHex(folder.color, SpeakrColors.FOLDER_FALLBACK)
                             DropdownMenuItem(
@@ -713,8 +588,6 @@ private fun DatePickerFieldButton(
 
 @Composable
 private fun ActiveFilterSummaryStrip(
-    scope: String,
-    mode: String,
     folderName: String?,
     tagCount: Int,
     speakerCount: Int,
@@ -723,8 +596,6 @@ private fun ActiveFilterSummaryStrip(
     onReset: () -> Unit,
 ) {
     val chips = buildList {
-        if (scope != "all") add(if (scope == "own") "Mine" else "Shared")
-        if (mode != "auto") add(if (mode == "rag") "Fast" else "Deep")
         if (!folderName.isNullOrBlank()) add(folderName)
         if (tagCount > 0) add("$tagCount tag${if (tagCount == 1) "" else "s"}")
         if (speakerCount > 0) add("$speakerCount speaker${if (speakerCount == 1) "" else "s"}")

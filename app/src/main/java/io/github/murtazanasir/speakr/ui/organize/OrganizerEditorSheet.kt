@@ -210,6 +210,7 @@ fun FolderEditorSheet(
 fun TagEditorSheet(
     editing: TagEntity?,
     connector: TranscriptionConnectorDto?,
+    autoProcessingEnabled: Boolean = false,
     onSave: (TagFormValues) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -237,7 +238,7 @@ fun TagEditorSheet(
         title = if (editing == null) "New Tag" else "Edit Tag",
         nameLabel = "Tag name",
         summaryPlaceholder = "Stackable instructions for recordings with this tag...",
-        retentionSectionTitle = "Retention & Auto-Process",
+        retentionSectionTitle = if (autoProcessingEnabled) "Retention & Auto-Process" else "Retention & Protection",
         protectSubtitle = "Never automatically purge recordings with this tag",
         confirmLabel = if (editing == null) "Create Tag" else "Save Changes",
         draft = draft,
@@ -267,13 +268,15 @@ fun TagEditorSheet(
             onDismiss()
         },
         afterRetentionContent = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Apply to auto-processed files", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = isAutoProcess, onCheckedChange = { isAutoProcess = it })
+            if (autoProcessingEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Apply to auto-processed files", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = isAutoProcess, onCheckedChange = { isAutoProcess = it })
+                }
             }
         },
     )

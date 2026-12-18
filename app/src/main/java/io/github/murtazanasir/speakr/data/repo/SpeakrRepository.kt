@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -85,7 +87,6 @@ private data class PatchRecordingPayload(
     val isInbox: Boolean? = null,
     val isHighlighted: Boolean? = null,
     val isArchived: Boolean? = null,
-    val deletionExempt: Boolean? = null,
 )
 
 @Serializable
@@ -100,6 +101,7 @@ class SpeakrRepository(
     private val sessionStore: SessionStore,
 ) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val uploadMutex = Mutex()
 
     private val _capabilities = MutableStateFlow(CapabilitiesDto())
     val capabilities: StateFlow<CapabilitiesDto> = _capabilities.asStateFlow()
@@ -229,7 +231,9 @@ class SpeakrRepository(
             }
             val summaryJob = async { runCatching { api.getSummary(recordingId) }.getOrNull() }
             val notesJob = async { runCatching { api.getNotes(recordingId) }.getOrNull() }
-            val peaksJob = async { api.getPeaks(recordingId) }
+            val peaksJob = async {
+                if (rec?.isAudioRemoved == true) null else api.getPeaks(recordingId)
+            }
             val eventsJob = async { runCatching { api.getRecordingEvents(recordingId) }.getOrDefault(emptyList()) }
             val attachmentsJob = async { api.listAttachments(recordingId) }
 
@@ -269,7 +273,7 @@ class SpeakrRepository(
             payloadJson = json.encodeToString(PatchRecordingPayload(isHighlighted = next)),
         ) { key ->
             val updated = api.updateRecording(recordingId, isHighlighted = next, idempotencyKey = key)
-            db.recordingDao().upsert(updated.toEntity())
+            upsertMergedPatch(recordingId, updated)
         }
     }
 
@@ -283,7 +287,7 @@ class SpeakrRepository(
             payloadJson = json.encodeToString(PatchRecordingPayload(isInbox = next)),
         ) { key ->
             val updated = api.updateRecording(recordingId, isInbox = next, idempotencyKey = key)
-            db.recordingDao().upsert(updated.toEntity())
+            upsertMergedPatch(recordingId, updated)
         }
     }
 
@@ -297,7 +301,7 @@ class SpeakrRepository(
             payloadJson = json.encodeToString(PatchRecordingPayload(isArchived = next)),
         ) { key ->
             val updated = api.updateRecording(recordingId, isArchived = next, idempotencyKey = key)
-            db.recordingDao().upsert(updated.toEntity())
+            upsertMergedPatch(recordingId, updated)
         }
     }
 
@@ -310,7 +314,7 @@ class SpeakrRepository(
             payloadJson = json.encodeToString(PatchRecordingPayload(title = title)),
         ) { key ->
             val updated = api.updateRecording(recordingId, title = title, idempotencyKey = key)
-            db.recordingDao().upsert(updated.toEntity())
+            upsertMergedPatch(recordingId, updated)
         }
     }
 
@@ -336,7 +340,7 @@ class SpeakrRepository(
                 clearFolder = folder == null,
                 idempotencyKey = key,
             )
-            db.recordingDao().upsert(updated.toEntity())
+            upsertMergedPatch(recordingId, updated)
         }
     }
 
@@ -435,43 +439,60 @@ class SpeakrRepository(
         return entity
     }
 
-    suspend fun uploadPendingLocalRecordings(): Int {
-        var uploaded = 0
+    suspend fun uploadLocalUpload(idempotencyKey: String): Result<RecordingEntity> = uploadMutex.withLock {
+        val item = db.localUploadDao().getPending().firstOrNull { it.idempotencyKey == idempotencyKey }
+            ?: return@withLock Result.failure(IllegalStateException("Queued recording not found"))
+        uploadSingleEntity(item)
+    }
+
+    suspend fun uploadPendingLocalRecordings(): List<RecordingEntity> = uploadMutex.withLock {
+        val uploaded = mutableListOf<RecordingEntity>()
         for (item in db.localUploadDao().getPending()) {
-            val file = File(item.filePath)
-            if (!file.exists()) {
-                db.localUploadDao().updateStatus(item.idempotencyKey, "FAILED", "Local audio file missing")
-                continue
-            }
-            db.localUploadDao().updateStatus(item.idempotencyKey, "UPLOADING")
-            try {
-                val tagIds = item.tagIdsCsv.split(",").mapNotNull { it.trim().toLongOrNull() }
-                val rec = api.uploadRecording(
-                    file = file,
-                    mimeType = item.mimeType,
-                    title = item.title,
-                    notes = item.notes,
-                    folderId = item.folderId,
-                    tagIds = tagIds,
-                    language = item.language,
-                    transcriptionModel = item.transcriptionModel,
-                    minSpeakers = item.minSpeakers,
-                    maxSpeakers = item.maxSpeakers,
-                    hotwords = item.hotwords,
-                    initialPrompt = item.initialPrompt,
-                    keepAudioOnly = item.keepAudioOnly,
-                    idempotencyKey = item.idempotencyKey,
-                )
-                db.recordingDao().upsert(rec.toEntity())
-                // Immediately remove the completed upload from the queue and clean up the local staging copy
-                db.localUploadDao().delete(item.idempotencyKey)
-                runCatching { file.delete() }
-                uploaded++
-            } catch (e: Exception) {
-                db.localUploadDao().updateStatus(item.idempotencyKey, "FAILED", e.message ?: "Upload failed")
-            }
+            uploadSingleEntity(item).onSuccess { uploaded.add(it) }
         }
-        return uploaded
+        uploaded
+    }
+
+    private suspend fun uploadSingleEntity(item: LocalUploadEntity): Result<RecordingEntity> {
+        val file = File(item.filePath)
+        if (!file.exists()) {
+            db.localUploadDao().updateStatus(item.idempotencyKey, "FAILED", "Local audio file missing")
+            return Result.failure(IllegalStateException("Local audio file missing"))
+        }
+        db.localUploadDao().updateStatus(item.idempotencyKey, "UPLOADING")
+        return try {
+            val tagIds = item.tagIdsCsv.split(",").mapNotNull { it.trim().toLongOrNull() }
+            val rec = api.uploadRecording(
+                file = file,
+                mimeType = item.mimeType,
+                title = item.title,
+                notes = item.notes,
+                folderId = item.folderId,
+                tagIds = tagIds,
+                language = item.language,
+                transcriptionModel = item.transcriptionModel,
+                minSpeakers = item.minSpeakers,
+                maxSpeakers = item.maxSpeakers,
+                hotwords = item.hotwords,
+                initialPrompt = item.initialPrompt,
+                keepAudioOnly = item.keepAudioOnly,
+                idempotencyKey = item.idempotencyKey,
+            )
+            val entity = rec.toEntity()
+            db.recordingDao().upsert(entity)
+            // Immediately remove the completed upload from the queue and clean up the local staging copy
+            db.localUploadDao().delete(item.idempotencyKey)
+            runCatching { file.delete() }
+            Result.success(entity)
+        } catch (e: ApiException) {
+            val nextStatus = if (e.statusCode in 400..499 && e.statusCode != 429 && e.statusCode != 408) "FAILED" else "QUEUED"
+            db.localUploadDao().updateStatus(item.idempotencyKey, nextStatus, e.message ?: "Upload failed")
+            Result.failure(e)
+        } catch (e: Exception) {
+            // Network/IO failure -> keep QUEUED so WorkManager retries automatically when back online
+            db.localUploadDao().updateStatus(item.idempotencyKey, "QUEUED", e.message ?: "Waiting for server connection")
+            Result.failure(e)
+        }
     }
 
     suspend fun removeLocalUpload(idempotencyKey: String) {
@@ -499,10 +520,9 @@ class SpeakrRepository(
                             isInbox = p.isInbox,
                             isHighlighted = p.isHighlighted,
                             isArchived = p.isArchived,
-                            deletionExempt = p.deletionExempt,
                             idempotencyKey = op.idempotencyKey,
                         )
-                        db.recordingDao().upsert(updated.toEntity())
+                        upsertMergedPatch(op.recordingId, updated)
                     }
                     "UPDATE_NOTES" -> {
                         val p = json.decodeFromString<TextPayload>(op.payloadJson)
@@ -583,6 +603,17 @@ class SpeakrRepository(
 
     // ---- Mappers ---------------------------------------------------------------------------
 
+    /**
+     * Merges a partial `PATCH /api/v1/recordings/{id}` response into the cached Room row so
+     * list-only fields omitted from the PATCH payload (`createdAt`, `audioDuration`, `tagsJson`,
+     * `folderName`, `hasTranscription`, `attachmentCount`, etc.) are never clobbered.
+     */
+    private suspend fun upsertMergedPatch(recordingId: Long, dto: RecordingDto) {
+        val existing = db.recordingDao().getById(recordingId)
+        val merged = if (existing != null) mergeRecordingPatch(existing, dto) else dto.toEntity()
+        db.recordingDao().upsert(merged)
+    }
+
     fun RecordingDto.toEntity(): RecordingEntity = RecordingEntity(
         id = id,
         title = title?.takeIf { it.isNotBlank() } ?: "Untitled recording #$id",
@@ -606,7 +637,7 @@ class SpeakrRepository(
         isShared = isShared || share != null,
         keepAudioOnly = keepAudioOnly,
         deletionExempt = deletionExempt,
-        audioDeleted = audioDeleted,
+        audioDeleted = isAudioRemoved,
         ownerName = owner?.name?.takeIf { it.isNotBlank() } ?: owner?.username,
         sharePermission = share?.permission,
         attachmentCount = attachmentCount,
@@ -694,5 +725,41 @@ class SpeakrRepository(
 
     private fun SpeakerDto.toEntity() = SpeakerEntity(
         id = id, name = name, useCount = useCount, hasVoiceProfile = hasVoiceProfile,
+    )
+}
+
+/**
+ * Pure merge helper for partial `PATCH /api/v1/recordings/{id}` payloads so fields omitted from
+ * the PATCH response (`createdAt`, `audioDuration`, `tagsJson`, `folderName`, etc.) stay intact
+ * and the row never jumps or loses metadata after a toggle.
+ */
+internal fun mergeRecordingPatch(existing: RecordingEntity, dto: RecordingDto): RecordingEntity {
+    val resolvedFolderId = dto.folderId ?: dto.folder?.id
+    val folderUnchanged = resolvedFolderId == existing.folderId
+    return existing.copy(
+        title = dto.title?.takeIf { it.isNotBlank() } ?: existing.title,
+        participants = dto.participants ?: existing.participants,
+        meetingDate = dto.meetingDate ?: existing.meetingDate,
+        createdAt = dto.createdAt?.takeIf { it.isNotBlank() } ?: existing.createdAt,
+        updatedAt = dto.updatedAt?.takeIf { it.isNotBlank() } ?: existing.updatedAt,
+        isInbox = dto.isInbox,
+        isHighlighted = dto.isHighlighted,
+        isArchived = dto.isArchived,
+        audioDeleted = if (dto.audioAvailable != null || dto.audioDeleted || !dto.audioDeletedAt.isNullOrBlank()) {
+            dto.isAudioRemoved
+        } else {
+            existing.audioDeleted
+        },
+        folderId = resolvedFolderId,
+        folderName = dto.folder?.name ?: if (folderUnchanged) existing.folderName else null,
+        folderColor = dto.folder?.color ?: if (folderUnchanged) existing.folderColor else null,
+        // Preserve list-row uniformity: GET /recordings omits `summary`, while PATCH returns it.
+        // Only refresh summaryPreview if the cached row already displayed one.
+        summaryPreview = if (existing.summaryPreview != null) {
+            dto.summary?.replace(Regex("\\s+"), " ")?.trim()?.take(220) ?: existing.summaryPreview
+        } else {
+            null
+        },
+        hasSummary = existing.hasSummary || dto.hasSummary || !dto.summary.isNullOrBlank(),
     )
 }

@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
@@ -55,7 +58,6 @@ import io.github.murtazanasir.speakr.AppGraph
 import io.github.murtazanasir.speakr.BuildConfig
 import io.github.murtazanasir.speakr.data.api.AccountUsageDto
 import io.github.murtazanasir.speakr.data.api.ChatMessageDto
-import io.github.murtazanasir.speakr.data.api.InquireSessionDto
 import io.github.murtazanasir.speakr.data.api.InternalShareDto
 import io.github.murtazanasir.speakr.data.api.NotificationDto
 import io.github.murtazanasir.speakr.data.api.PromptTemplateDto
@@ -75,6 +77,8 @@ import io.github.murtazanasir.speakr.data.recorder.SyncAndUploadWorker
 import io.github.murtazanasir.speakr.data.repo.jobKindLabel
 import io.github.murtazanasir.speakr.ui.IncomingLaunch
 import io.github.murtazanasir.speakr.ui.capture.CaptureOptions
+import io.github.murtazanasir.speakr.ui.capture.LastUploadedBanner
+import io.github.murtazanasir.speakr.ui.capture.PendingRecordedClip
 import io.github.murtazanasir.speakr.ui.capture.RecordScreen
 import io.github.murtazanasir.speakr.ui.inquire.AmbroseCitationStreamBuffer
 import io.github.murtazanasir.speakr.ui.inquire.InquireScreen
@@ -100,11 +104,10 @@ import io.github.murtazanasir.speakr.ui.recordings.TranslateTranscriptDialog
 import io.github.murtazanasir.speakr.ui.settings.SettingsScreen
 import io.github.murtazanasir.speakr.ui.settings.SettingsSection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import java.io.File
 
 @Composable
@@ -215,8 +218,11 @@ fun AppRoot(
     var selectedRecordingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var recordingsSidebarCollapsed by rememberSaveable { mutableStateOf(false) }
     var filterState by remember { mutableStateOf(RecordingFilterState()) }
+    val recordingsListState = rememberLazyListState()
     var multiSelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var semanticHits by remember { mutableStateOf<List<SearchHitDto>>(emptyList()) }
+    var isSearchingSemantic by remember { mutableStateOf(false) }
+    var semanticSearchJob by remember { mutableStateOf<Job?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
 
     // Capture form state
@@ -225,6 +231,9 @@ fun AppRoot(
     var captureFolderId by rememberSaveable { mutableStateOf<Long?>(prefs.defaultFolderId) }
     var captureTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var captureOptions by remember { mutableStateOf(CaptureOptions()) }
+    var pendingRecordedClip by remember { mutableStateOf<PendingRecordedClip?>(null) }
+    var isUploadingClip by remember { mutableStateOf(false) }
+    var lastUploadedBanner by remember { mutableStateOf<LastUploadedBanner?>(null) }
     var pendingVideoImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var initialPromptTemplates by remember { mutableStateOf<List<PromptTemplateDto>>(emptyList()) }
 
@@ -234,14 +243,11 @@ fun AppRoot(
     var inquireTurns by remember { mutableStateOf<List<InquireTurn>>(emptyList()) }
     var isInquireBusy by remember { mutableStateOf(false) }
     var inquireStatusLabel by remember { mutableStateOf("Searching recordings...") }
-    var inquireScope by rememberSaveable { mutableStateOf("all") }
-    var inquireMode by rememberSaveable { mutableStateOf("auto") }
     var inquireFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
     var inquireTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var inquireSpeakers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var inquireDateFrom by rememberSaveable { mutableStateOf("") }
     var inquireDateTo by rememberSaveable { mutableStateOf("") }
-    var inquireSessions by remember { mutableStateOf<List<InquireSessionDto>>(emptyList()) }
 
     // Auxiliary server data
     var notifications by remember { mutableStateOf<List<NotificationDto>>(emptyList()) }
@@ -301,7 +307,6 @@ fun AppRoot(
     LaunchedEffect(session.serverUrl, session.token) {
         runCatching { graph.repository.syncAll() }
         runCatching { notifications = graph.api.listNotifications() }
-        runCatching { inquireSessions = graph.api.listInquireSessions() }
         refreshSettingsServerData()
     }
 
@@ -379,34 +384,14 @@ fun AppRoot(
         isLoadingDetail = false
     }
 
-    // Handle completed recording from foreground service -> queue & upload
+    // Hand off completed recording from foreground service into Review mode (non-suspending so
+    // clearing completedFile never cancels an in-flight upload or state reset).
     LaunchedEffect(recorderState.completedFile) {
         val file = recorderState.completedFile ?: return@LaunchedEffect
         val dur = recorderState.completedDurationSec
+        pendingRecordedClip = PendingRecordedClip(file = file, durationSec = dur)
+        lastUploadedBanner = null
         RecordingService.clearCompleted()
-        graph.repository.queueLocalUpload(
-            file = file,
-            mimeType = "audio/mp4",
-            title = captureTitle.trim(),
-            notes = captureNotes.trim(),
-            folderId = captureFolderId,
-            tagIds = captureTagIds.toList(),
-            durationSec = dur,
-            keepAudioOnly = false,
-            language = captureOptions.language,
-            transcriptionModel = captureOptions.transcriptionModel,
-            minSpeakers = captureOptions.minSpeakers.toIntOrNull(),
-            maxSpeakers = captureOptions.maxSpeakers.toIntOrNull(),
-            hotwords = captureOptions.hotwords,
-            initialPrompt = captureOptions.initialPrompt,
-        )
-        captureTitle = ""
-        captureNotes = ""
-        SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
-        snackbar.showSnackbar("Recording saved and queued for upload")
-        scope.launch {
-            runCatching { graph.repository.uploadPendingLocalRecordings() }
-        }
     }
 
     // Handle deep links & Android Share Target URIs (after sign-in)
@@ -466,36 +451,79 @@ fun AppRoot(
     }
 
     val queueImportedUris: (List<Uri>, Boolean) -> Unit = { uris, keepAudioOnlyForVideo ->
-        scope.launch {
-            var imported = 0
+        val snapshotTitle = captureTitle.trim()
+        val snapshotNotes = captureNotes.trim()
+        val snapshotFolderId = captureFolderId
+        val snapshotTagIds = captureTagIds.toList()
+        val snapshotOptions = captureOptions
+        captureTitle = ""
+        captureNotes = ""
+        lastUploadedBanner = null
+        graph.appScope.launch {
+            isUploadingClip = true
+            val queuedKeys = mutableListOf<String>()
             for (uri in uris) {
                 val file = copyUriToLocalFile(ctx, uri)
                 if (file != null) {
                     val mime = ctx.contentResolver.getType(uri) ?: "audio/mpeg"
                     val isVideo = isVideoMediaUri(ctx, uri, mime)
-                    graph.repository.queueLocalUpload(
+                    val entity = graph.repository.queueLocalUpload(
                         file = file,
                         mimeType = mime,
-                        title = if (uris.size == 1 && captureTitle.isNotBlank()) captureTitle else file.nameWithoutExtension,
-                        notes = captureNotes,
-                        folderId = captureFolderId,
-                        tagIds = captureTagIds.toList(),
+                        title = if (uris.size == 1 && snapshotTitle.isNotBlank()) snapshotTitle else file.nameWithoutExtension,
+                        notes = snapshotNotes,
+                        folderId = snapshotFolderId,
+                        tagIds = snapshotTagIds,
                         durationSec = 0.0,
                         keepAudioOnly = isVideo && keepAudioOnlyForVideo,
-                        language = captureOptions.language,
-                        transcriptionModel = captureOptions.transcriptionModel,
-                        minSpeakers = captureOptions.minSpeakers.toIntOrNull(),
-                        maxSpeakers = captureOptions.maxSpeakers.toIntOrNull(),
-                        hotwords = captureOptions.hotwords,
-                        initialPrompt = captureOptions.initialPrompt,
+                        language = snapshotOptions.language,
+                        transcriptionModel = snapshotOptions.transcriptionModel,
+                        minSpeakers = snapshotOptions.minSpeakers.toIntOrNull(),
+                        maxSpeakers = snapshotOptions.maxSpeakers.toIntOrNull(),
+                        hotwords = snapshotOptions.hotwords,
+                        initialPrompt = snapshotOptions.initialPrompt,
                     )
-                    imported++
+                    queuedKeys.add(entity.idempotencyKey)
                 }
             }
-            if (imported > 0) {
-                SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
-                snackbar.showSnackbar("Queued $imported file${if (imported == 1) "" else "s"} for upload")
-                runCatching { graph.repository.uploadPendingLocalRecordings() }
+            if (queuedKeys.isNotEmpty()) {
+                if (canUploadImmediately(ctx, prefs.wifiOnlyUpload)) {
+                    val uploaded = queuedKeys.mapNotNull { key ->
+                        graph.repository.uploadLocalUpload(key).getOrNull()
+                    }
+                    isUploadingClip = false
+                    if (uploaded.size == queuedKeys.size) {
+                        graph.jobTracker.refreshNow()
+                        val first = uploaded.first()
+                        lastUploadedBanner = LastUploadedBanner(
+                            recordingId = first.id,
+                            title = if (uploaded.size == 1) first.title else "${uploaded.size} recordings",
+                            hadNotes = snapshotNotes.isNotBlank(),
+                        )
+                        val res = snackbar.showSnackbar(
+                            message = if (uploaded.size == 1) "Uploaded \"${first.title}\"" else "Uploaded ${uploaded.size} files",
+                            actionLabel = if (uploaded.size == 1) "Open" else null,
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed && uploaded.size == 1) {
+                            selectedTab = SpeakrTab.RECORDINGS
+                            selectedRecordingId = first.id
+                        }
+                    } else {
+                        SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
+                        val remaining = queuedKeys.size - uploaded.size
+                        snackbar.showSnackbar("$remaining file${if (remaining == 1) "" else "s"} saved to offline queue")
+                    }
+                } else {
+                    isUploadingClip = false
+                    SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
+                    snackbar.showSnackbar(
+                        if (prefs.wifiOnlyUpload) "Waiting for Wi-Fi — saved to offline queue"
+                        else "Offline — saved to upload queue until connected",
+                    )
+                }
+            } else {
+                isUploadingClip = false
             }
         }
     }
@@ -569,8 +597,9 @@ fun AppRoot(
     val openRecordingAt: (Long, Double?) -> Unit = { id, seekSec ->
         selectedTab = SpeakrTab.RECORDINGS
         selectedRecordingId = id
-        if (seekSec != null) {
-            val recTitle = recordings.firstOrNull { it.id == id }?.title ?: "Recording #$id"
+        val targetRec = recordings.firstOrNull { it.id == id }
+        if (seekSec != null && targetRec?.audioDeleted != true) {
+            val recTitle = targetRec?.title ?: "Recording #$id"
             graph.audioPlayer.loadAndPlay(
                 recordingId = id,
                 title = recTitle,
@@ -602,14 +631,19 @@ fun AppRoot(
                 onSelectTab = { tab ->
                     // In compact single-pane mode (phone / folded cover), tapping Recordings always
                     // returns to the Recordings list so the bottom navigation bar stays accessible.
-                    if (!layout.showTwoPaneListDetail && tab == SpeakrTab.RECORDINGS) {
+                    // Tapping Recordings while already on the list smoothly scrolls back to top.
+                    if (tab == SpeakrTab.RECORDINGS && selectedTab == SpeakrTab.RECORDINGS) {
+                        if (!layout.showTwoPaneListDetail && selectedRecordingId != null) {
+                            selectedRecordingId = null
+                        } else if (recordingsListState.firstVisibleItemIndex > 0 || recordingsListState.firstVisibleItemScrollOffset > 0) {
+                            scope.launch { recordingsListState.animateScrollToItem(0) }
+                        }
+                    } else if (!layout.showTwoPaneListDetail && tab == SpeakrTab.RECORDINGS) {
                         selectedRecordingId = null
                     }
                     selectedTab = tab
                     if (tab == SpeakrTab.SETTINGS) {
                         refreshSettingsServerData()
-                    } else if (tab == SpeakrTab.INQUIRE) {
-                        scope.launch { runCatching { inquireSessions = graph.api.listInquireSessions() } }
                     }
                 },
                 recorderState = recorderState,
@@ -636,16 +670,50 @@ fun AppRoot(
                                 filter = filterState,
                                 semanticHits = semanticHits,
                                 semanticEnabled = capabilities.semanticSearchEnabled,
+                                isSearchingSemantic = isSearchingSemantic,
                                 selectedRecordingId = selectedRecordingId,
                                 multiSelection = multiSelection,
                                 isSyncing = isSyncing,
                                 pendingOpCount = pendingOpCount,
                                 unreadNotificationCount = notifications.count { !it.isRead },
-                                onFilterChange = { filterState = it },
+                                onFilterChange = { nextFilter ->
+                                    val criteriaChanged = nextFilter.copy(query = "", semanticSearch = false) !=
+                                        filterState.copy(query = "", semanticSearch = false)
+                                    filterState = nextFilter
+                                    if (criteriaChanged) {
+                                        scope.launch { recordingsListState.scrollToItem(0) }
+                                    }
+                                    if (!nextFilter.semanticSearch || nextFilter.query.trim().length < 3) {
+                                        semanticSearchJob?.cancel()
+                                        isSearchingSemantic = false
+                                        semanticHits = emptyList()
+                                    }
+                                },
                                 onRunSemanticSearch = { q ->
-                                    scope.launch {
-                                        runCatching {
-                                            semanticHits = graph.api.search(q, mode = "semantic").allHits
+                                    semanticSearchJob?.cancel()
+                                    val trimmed = q.trim()
+                                    if (trimmed.length < 3) {
+                                        isSearchingSemantic = false
+                                        semanticHits = emptyList()
+                                    } else {
+                                        isSearchingSemantic = true
+                                        semanticSearchJob = scope.launch {
+                                            delay(350)
+                                            runCatching {
+                                                graph.api.search(
+                                                    query = trimmed,
+                                                    mode = "semantic",
+                                                    folderId = filterState.folderId,
+                                                    tagId = filterState.tagId,
+                                                ).allHits
+                                            }.onSuccess { hits ->
+                                                semanticHits = hits
+                                            }.onFailure { err ->
+                                                if (err !is kotlinx.coroutines.CancellationException) {
+                                                    snackbar.showSnackbar(err.message ?: "Semantic search failed")
+                                                }
+                                            }
+                                            isSearchingSemantic = false
                                         }
                                     }
                                 },
@@ -655,14 +723,43 @@ fun AppRoot(
                                 },
                                 onClearMultiSelect = { multiSelection = emptySet() },
                                 onToggleStar = { id -> scope.launch { runCatching { graph.repository.toggleStar(id) } } },
-                                onBatchArchive = { ids ->
+                                onToggleInbox = { id ->
                                     scope.launch {
+                                        val wasInbox = recordings.firstOrNull { it.id == id }?.isInbox == true
                                         runCatching {
-                                            graph.api.batchUpdateRecordings(ids.toList(), isArchived = true)
+                                            graph.repository.toggleInbox(id)
+                                            snackbar.showSnackbar(if (wasInbox) "Marked as read" else "Moved to inbox")
+                                        }
+                                    }
+                                },
+                                onBatchToggleInbox = { ids ->
+                                    scope.launch {
+                                        val selected = recordings.filter { it.id in ids }
+                                        val nextInbox = !selected.any { it.isInbox }
+                                        runCatching {
+                                            graph.api.batchUpdateRecordings(ids.toList(), isInbox = nextInbox)
                                             multiSelection = emptySet()
                                             graph.repository.syncAll()
-                                            snackbar.showSnackbar("Archived ${ids.size} recording(s)")
-                                        }
+                                            snackbar.showSnackbar(
+                                                if (nextInbox) "Moved ${ids.size} recording(s) to inbox"
+                                                else "Marked ${ids.size} recording(s) as read",
+                                            )
+                                        }.onFailure { snackbar.showSnackbar(it.message ?: "Inbox update failed") }
+                                    }
+                                },
+                                onBatchArchive = { ids ->
+                                    scope.launch {
+                                        val selected = recordings.filter { it.id in ids }
+                                        val shouldArchive = selected.any { !it.isArchived }
+                                        runCatching {
+                                            graph.api.batchUpdateRecordings(ids.toList(), isArchived = shouldArchive)
+                                            multiSelection = emptySet()
+                                            graph.repository.syncAll()
+                                            snackbar.showSnackbar(
+                                                if (shouldArchive) "Archived ${ids.size} recording(s)"
+                                                else "Unarchived ${ids.size} recording(s)",
+                                            )
+                                        }.onFailure { snackbar.showSnackbar(it.message ?: "Archive update failed") }
                                     }
                                 },
                                 onBatchDelete = { ids ->
@@ -724,6 +821,7 @@ fun AppRoot(
                                     scope.launch { runCatching { graph.repository.uploadPendingLocalRecordings() } }
                                 },
                                 onStartRecord = { selectedTab = SpeakrTab.RECORD },
+                                listState = recordingsListState,
                                 modifier = mod,
                             )
                         }
@@ -765,13 +863,15 @@ fun AppRoot(
                                     },
                                     onBack = closeCompactDetail,
                                     onPlayOrSeek = { seekSec ->
-                                        graph.audioPlayer.loadAndPlay(
-                                            recordingId = rec.id,
-                                            title = rec.title,
-                                            streamUrl = graph.api.audioStreamUrl(rec.id),
-                                            headers = graph.api.authHeaders(),
-                                            initialPositionSec = seekSec,
-                                        )
+                                        if (!rec.audioDeleted) {
+                                            graph.audioPlayer.loadAndPlay(
+                                                recordingId = rec.id,
+                                                title = rec.title,
+                                                streamUrl = graph.api.audioStreamUrl(rec.id),
+                                                headers = graph.api.authHeaders(),
+                                                initialPositionSec = seekSec,
+                                            )
+                                        }
                                     },
                                     onTogglePlayPause = { graph.audioPlayer.togglePlayPause() },
                                     onSeekFraction = { graph.audioPlayer.seekToFraction(it) },
@@ -781,8 +881,24 @@ fun AppRoot(
                                         scope.launch { graph.prefs.setPlaybackSpeed(spd) }
                                     },
                                     onToggleStar = { scope.launch { runCatching { graph.repository.toggleStar(rec.id) } } },
-                                    onToggleInbox = { scope.launch { runCatching { graph.repository.toggleInbox(rec.id) } } },
-                                    onToggleArchive = { scope.launch { runCatching { graph.repository.toggleArchive(rec.id) } } },
+                                    onToggleInbox = {
+                                        scope.launch {
+                                            val wasInbox = rec.isInbox
+                                            runCatching {
+                                                graph.repository.toggleInbox(rec.id)
+                                                snackbar.showSnackbar(if (wasInbox) "Marked as read" else "Moved to inbox")
+                                            }
+                                        }
+                                    },
+                                    onToggleArchive = {
+                                        scope.launch {
+                                            val wasArchived = rec.isArchived
+                                            runCatching {
+                                                graph.repository.toggleArchive(rec.id)
+                                                snackbar.showSnackbar(if (wasArchived) "Moved out of archive" else "Recording archived")
+                                            }
+                                        }
+                                    },
                                     onOpenShare = {
                                         showShareSheet = true
                                         scope.launch {
@@ -914,14 +1030,13 @@ fun AppRoot(
                                             }.onFailure { snackbar.showSnackbar(it.message ?: "Failed") }
                                         }
                                     },
-                                    onUpdateMetadata = { mDate, parts, exempt ->
+                                    onUpdateMetadata = { mDate, parts ->
                                         scope.launch {
                                             runCatching {
                                                 graph.api.updateRecording(
                                                     id = rec.id,
                                                     meetingDate = mDate,
                                                     participants = parts,
-                                                    deletionExempt = exempt,
                                                 )
                                                 graph.repository.syncAll()
                                                 snackbar.showSnackbar("Recording metadata saved")
@@ -976,6 +1091,9 @@ fun AppRoot(
                             selectedFolderId = captureFolderId,
                             selectedTagIds = captureTagIds,
                             captureOptions = captureOptions,
+                            pendingClip = pendingRecordedClip,
+                            isUploadingNow = isUploadingClip,
+                            lastUploaded = lastUploadedBanner,
                             onTitleChange = { captureTitle = it },
                             onNotesChange = { captureNotes = it },
                             onSelectFolder = { captureFolderId = it },
@@ -984,6 +1102,7 @@ fun AppRoot(
                             },
                             onCaptureOptionsChange = { captureOptions = it },
                             onStartRecording = {
+                                lastUploadedBanner = null
                                 val hasMic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
                                     PackageManager.PERMISSION_GRANTED
                                 if (hasMic) {
@@ -996,10 +1115,98 @@ fun AppRoot(
                             onResumeRecording = { RecordingService.sendAction(ctx, RecordingService.ACTION_RESUME) },
                             onStopAndSave = { RecordingService.sendAction(ctx, RecordingService.ACTION_STOP) },
                             onCancelRecording = { RecordingService.sendAction(ctx, RecordingService.ACTION_CANCEL) },
+                            onUploadPendingClip = {
+                                val clip = pendingRecordedClip ?: return@RecordScreen
+                                val snapshotTitle = captureTitle.trim()
+                                val snapshotNotes = captureNotes.trim()
+                                val snapshotFolderId = captureFolderId
+                                val snapshotTagIds = captureTagIds.toList()
+                                val snapshotOptions = captureOptions
+                                // Clear notes/title & exit Review immediately; keep folder, tags, and ASR options for next recording
+                                pendingRecordedClip = null
+                                captureTitle = ""
+                                captureNotes = ""
+                                isUploadingClip = true
+                                graph.appScope.launch {
+                                    val entity = graph.repository.queueLocalUpload(
+                                        file = clip.file,
+                                        mimeType = "audio/mp4",
+                                        title = snapshotTitle,
+                                        notes = snapshotNotes,
+                                        folderId = snapshotFolderId,
+                                        tagIds = snapshotTagIds,
+                                        durationSec = clip.durationSec,
+                                        keepAudioOnly = false,
+                                        language = snapshotOptions.language,
+                                        transcriptionModel = snapshotOptions.transcriptionModel,
+                                        minSpeakers = snapshotOptions.minSpeakers.toIntOrNull(),
+                                        maxSpeakers = snapshotOptions.maxSpeakers.toIntOrNull(),
+                                        hotwords = snapshotOptions.hotwords,
+                                        initialPrompt = snapshotOptions.initialPrompt,
+                                    )
+                                    if (canUploadImmediately(ctx, prefs.wifiOnlyUpload)) {
+                                        val result = graph.repository.uploadLocalUpload(entity.idempotencyKey)
+                                        isUploadingClip = false
+                                        result.onSuccess { uploaded ->
+                                            graph.jobTracker.refreshNow()
+                                            lastUploadedBanner = LastUploadedBanner(
+                                                recordingId = uploaded.id,
+                                                title = uploaded.title,
+                                                hadNotes = snapshotNotes.isNotBlank(),
+                                            )
+                                            val res = snackbar.showSnackbar(
+                                                message = if (snapshotNotes.isNotBlank()) "Uploaded with your notes" else "Uploaded to Speakr",
+                                                actionLabel = "Open",
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                            if (res == SnackbarResult.ActionPerformed) {
+                                                openRecordingAt(uploaded.id, null)
+                                            }
+                                        }.onFailure {
+                                            SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
+                                            snackbar.showSnackbar("Server unreachable — saved to offline queue with your notes")
+                                        }
+                                    } else {
+                                        isUploadingClip = false
+                                        SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
+                                        snackbar.showSnackbar(
+                                            if (prefs.wifiOnlyUpload) "Waiting for Wi-Fi — saved offline with your notes"
+                                            else "Offline — saved to upload queue with your notes",
+                                        )
+                                    }
+                                }
+                            },
+                            onDiscardPendingClip = {
+                                pendingRecordedClip?.file?.let { f -> runCatching { f.delete() } }
+                                pendingRecordedClip = null
+                                captureTitle = ""
+                                captureNotes = ""
+                            },
+                            onOpenUploadedRecording = { id ->
+                                lastUploadedBanner = null
+                                openRecordingAt(id, null)
+                            },
+                            onDismissUploadedBanner = { lastUploadedBanner = null },
                             onImportAudioFile = { audioImportPicker.launch(arrayOf("audio/*", "video/*")) },
                             onRetryUploads = {
-                                SyncAndUploadWorker.enqueue(ctx, false)
-                                scope.launch { runCatching { graph.repository.uploadPendingLocalRecordings() } }
+                                graph.appScope.launch {
+                                    isUploadingClip = true
+                                    val uploaded = runCatching { graph.repository.uploadPendingLocalRecordings() }.getOrDefault(emptyList())
+                                    isUploadingClip = false
+                                    if (uploaded.isNotEmpty()) {
+                                        graph.jobTracker.refreshNow()
+                                        val first = uploaded.first()
+                                        lastUploadedBanner = LastUploadedBanner(
+                                            recordingId = first.id,
+                                            title = if (uploaded.size == 1) first.title else "${uploaded.size} recordings",
+                                            hadNotes = false,
+                                        )
+                                        snackbar.showSnackbar("Uploaded ${uploaded.size} queued recording${if (uploaded.size == 1) "" else "s"}")
+                                    } else {
+                                        SyncAndUploadWorker.enqueue(ctx, false)
+                                        snackbar.showSnackbar("Still unable to reach server — will retry automatically")
+                                    }
+                                }
                             },
                             onDismissUpload = { key ->
                                 scope.launch { graph.repository.removeLocalUpload(key) }
@@ -1017,17 +1224,12 @@ fun AppRoot(
                             folders = folders,
                             tags = tags,
                             speakers = speakers,
-                            sessions = inquireSessions,
                             recordingTitlesById = recordingTitlesById,
-                            scope = inquireScope,
-                            mode = inquireMode,
                             selectedFolderId = inquireFolderId,
                             selectedTagIds = inquireTagIds,
                             selectedSpeakers = inquireSpeakers,
                             dateFrom = inquireDateFrom,
                             dateTo = inquireDateTo,
-                            onScopeChange = { inquireScope = it },
-                            onModeChange = { inquireMode = it },
                             onFolderChange = { inquireFolderId = it },
                             onToggleTag = { id ->
                                 inquireTagIds = if (id in inquireTagIds) inquireTagIds - id else inquireTagIds + id
@@ -1038,34 +1240,6 @@ fun AppRoot(
                             onDateRangeChange = { f, t ->
                                 inquireDateFrom = f
                                 inquireDateTo = t
-                            },
-                            onSaveSession = { name ->
-                                scope.launch {
-                                    runCatching {
-                                        graph.api.createInquireSession(
-                                            sessionName = name,
-                                            folderIds = listOfNotNull(inquireFolderId),
-                                            tagIds = inquireTagIds.toList(),
-                                            speakers = inquireSpeakers.toList(),
-                                            dateFrom = inquireDateFrom.takeIf { it.isNotBlank() },
-                                            dateTo = inquireDateTo.takeIf { it.isNotBlank() },
-                                        )
-                                        inquireSessions = graph.api.listInquireSessions()
-                                        snackbar.showSnackbar("Session \"$name\" saved")
-                                    }.onFailure { snackbar.showSnackbar(it.message ?: "Failed to save session") }
-                                }
-                            },
-                            onLoadSession = { sess ->
-                                val flt = sess.filters
-                                val fIds = (flt?.get("folder_ids") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.longOrNull }.orEmpty()
-                                val tIds = (flt?.get("tag_ids") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.longOrNull }.orEmpty()
-                                val spks = (flt?.get("speakers") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                                inquireFolderId = fIds.firstOrNull()
-                                inquireTagIds = tIds.toSet()
-                                inquireSpeakers = spks.toSet()
-                                inquireDateFrom = (flt?.get("date_from") as? JsonPrimitive)?.content.orEmpty()
-                                inquireDateTo = (flt?.get("date_to") as? JsonPrimitive)?.content.orEmpty()
-                                scope.launch { snackbar.showSnackbar("Loaded session \"${sess.sessionName ?: sess.id}\"") }
                             },
                             onAsk = { q ->
                                 val prev = inquireTurns
@@ -1081,8 +1255,8 @@ fun AppRoot(
                                         graph.api.inquireStream(
                                             question = q,
                                             history = prev.map { it.message },
-                                            scope = inquireScope,
-                                            mode = inquireMode,
+                                            scope = "all",
+                                            mode = "auto",
                                             folderId = inquireFolderId,
                                             tagIds = inquireTagIds.toList(),
                                             speakers = inquireSpeakers.toList(),
@@ -1327,15 +1501,6 @@ fun AppRoot(
                             onWifiOnlyChange = { scope.launch { graph.prefs.setWifiOnlyUpload(it) } },
                             onKeepScreenOnChange = { scope.launch { graph.prefs.setKeepScreenOnRecording(it) } },
                             onSilenceWarningChange = { scope.launch { graph.prefs.setSilenceWarning(it) } },
-                            onAutoSummarizeServerChange = { enabled ->
-                                scope.launch {
-                                    runCatching {
-                                        graph.api.setAutoSummarization(enabled)
-                                        userProfile = graph.api.getCurrentUser()
-                                        snackbar.showSnackbar("Auto-summarization updated")
-                                    }
-                                }
-                            },
                             onSaveAccountFields = { name, jobTitle, company, summaryPrompt, titlePrompt, tLang, outLang, autoSum, autoSpk, extEv, incNotes ->
                                 scope.launch {
                                     runCatching {
@@ -1885,4 +2050,13 @@ private suspend fun copyUriToLocalFile(context: Context, uri: Uri): File? = with
         } ?: return@withContext null
         dest
     }.getOrNull()
+}
+
+private fun canUploadImmediately(context: Context, wifiOnly: Boolean): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    if (!hasInternet) return false
+    return if (wifiOnly) caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) else true
 }

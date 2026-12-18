@@ -102,6 +102,8 @@ data class CapabilitiesDto(
     val publicSharingEnabled: Boolean get() = hasFeature("public_sharing")
     val attachmentsEnabled: Boolean get() = hasFeature("attachments")
     val semanticSearchEnabled: Boolean get() = features["search"]?.toString()?.contains("\"semantic\":true") == true
+    val autoExportEnabled: Boolean get() = hasFeature("auto_export")
+    val autoProcessingEnabled: Boolean get() = hasFeature("auto_processing")
     val changesFeedEnabled: Boolean get() = hasFeature("changes_feed")
     val meetingBotsEnabled: Boolean get() = hasFeature("meeting_bots")
 }
@@ -220,7 +222,9 @@ data class RecordingDto(
     @SerialName("is_shared") val isShared: Boolean = false,
     @SerialName("keep_audio_only") val keepAudioOnly: Boolean = false,
     @SerialName("deletion_exempt") val deletionExempt: Boolean = false,
+    @SerialName("audio_available") val audioAvailable: Boolean? = null,
     @SerialName("audio_deleted") val audioDeleted: Boolean = false,
+    @SerialName("audio_deleted_at") val audioDeletedAt: String? = null,
     @SerialName("transcription_translation") val transcriptionTranslation: String? = null,
     @SerialName("transcription_translation_language") val transcriptionTranslationLanguage: String? = null,
     @SerialName("transcription_duration_seconds") val transcriptionDurationSeconds: Int? = null,
@@ -233,7 +237,14 @@ data class RecordingDto(
     val transcription: String? = null,
     val summary: String? = null,
     val notes: String? = null,
-)
+) {
+    /**
+     * Speakr API v1 reports audio availability via `audio_available: false` (and/or
+     * `audio_deleted_at` timestamp). Treat any of those signals as audio removed.
+     */
+    val isAudioRemoved: Boolean
+        get() = audioDeleted || audioAvailable == false || !audioDeletedAt.isNullOrBlank()
+}
 
 @Serializable
 data class RecordingsListResponseDto(
@@ -485,13 +496,17 @@ data class SearchHitDto(
     val title: String? = null,
     val field: String? = null,
     val snippet: String? = null,
+    val text: String? = null,
     val score: Double? = null,
     @SerialName("segment_index") val segmentIndex: Int? = null,
     @SerialName("start_time") val startTime: Double? = null,
     @SerialName("end_time") val endTime: Double? = null,
     val speaker: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
-)
+) {
+    val displaySnippet: String?
+        get() = snippet?.takeIf { it.isNotBlank() } ?: text?.takeIf { it.isNotBlank() }
+}
 
 @Serializable
 data class SearchResponseDto(
@@ -631,15 +646,6 @@ data class WebhookDeliveryDto(
     val error: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("delivered_at") val deliveredAt: String? = null,
-)
-
-@Serializable
-data class InquireSessionDto(
-    val id: Long = 0,
-    @SerialName("session_name") val sessionName: String? = null,
-    @SerialName("last_used") val lastUsed: String? = null,
-    @SerialName("created_at") val createdAt: String? = null,
-    val filters: JsonObject? = null,
 )
 
 @Serializable

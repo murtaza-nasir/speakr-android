@@ -40,8 +40,10 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileUpload
@@ -50,8 +52,10 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -103,6 +107,25 @@ import io.github.murtazanasir.speakr.ui.look.formatDuration
 import io.github.murtazanasir.speakr.ui.look.speakrLook
 import io.github.murtazanasir.speakr.ui.shell.FoldingPosture
 import io.github.murtazanasir.speakr.ui.shell.LocalAdaptiveLayout
+import java.io.File
+
+/**
+ * Completed local audio clip held in Review mode right after tapping Stop so the user can
+ * finalize notes, title, folder, tags, and transcription options before uploading.
+ */
+data class PendingRecordedClip(
+    val file: File,
+    val durationSec: Double,
+)
+
+/**
+ * Confirmation banner shown on the Record screen right after a recording finishes uploading.
+ */
+data class LastUploadedBanner(
+    val recordingId: Long,
+    val title: String,
+    val hadNotes: Boolean,
+)
 
 data class CaptureOptions(
     val language: String = "",
@@ -156,6 +179,9 @@ fun RecordScreen(
     selectedFolderId: Long?,
     selectedTagIds: Set<Long>,
     captureOptions: CaptureOptions = CaptureOptions(),
+    pendingClip: PendingRecordedClip? = null,
+    isUploadingNow: Boolean = false,
+    lastUploaded: LastUploadedBanner? = null,
     onTitleChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
     onSelectFolder: (Long?) -> Unit,
@@ -166,6 +192,10 @@ fun RecordScreen(
     onResumeRecording: () -> Unit,
     onStopAndSave: () -> Unit,
     onCancelRecording: () -> Unit,
+    onUploadPendingClip: () -> Unit = {},
+    onDiscardPendingClip: () -> Unit = {},
+    onOpenUploadedRecording: (Long) -> Unit = {},
+    onDismissUploadedBanner: () -> Unit = {},
     onImportAudioFile: () -> Unit,
     onRetryUploads: () -> Unit,
     onDismissUpload: (String) -> Unit = {},
@@ -173,8 +203,21 @@ fun RecordScreen(
     val layout = LocalAdaptiveLayout.current
     val isTabletop = layout.posture is FoldingPosture.Tabletop
     val pendingUploads = remember(localUploads) { localUploads.filter { it.status != "UPLOADED" } }
-    val liveTimestampLabel = remember(recorderState.elapsedMs, recorderState.isRecording) {
-        if (recorderState.isRecording) formatDuration(recorderState.elapsedMs / 1000.0) else "0:00"
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    val liveTimestampLabel = remember(recorderState.elapsedMs, recorderState.isRecording, pendingClip) {
+        when {
+            recorderState.isRecording -> formatDuration(recorderState.elapsedMs / 1000.0)
+            pendingClip != null -> formatDuration(pendingClip.durationSec)
+            else -> "0:00"
+        }
+    }
+    val requestDiscardPending: () -> Unit = {
+        val clip = pendingClip
+        if (clip != null && (clip.durationSec >= 5.0 || notes.isNotBlank() || title.isNotBlank())) {
+            showDiscardConfirm = true
+        } else {
+            onDiscardPendingClip()
+        }
     }
 
     Column(
@@ -187,20 +230,81 @@ fun RecordScreen(
         // Canonical 64 dp Header
         SpeakrTopBar(
             title = "Record",
-            subtitle = if (recorderState.isRecording) {
-                if (recorderState.isPaused) "Paused · Wake lock active" else "Recording in background · Wake lock active"
-            } else {
-                "Capture audio or import audio and video files"
+            subtitle = when {
+                recorderState.isRecording && recorderState.isPaused -> "Paused · Wake lock active"
+                recorderState.isRecording -> "Recording in background · Wake lock active"
+                pendingClip != null -> "Recorded ${formatDuration(pendingClip.durationSec)}"
+                else -> "Capture audio or import audio and video files"
             },
             actions = {
                 SpeakrActionPill(
                     label = "Import",
                     icon = Icons.Outlined.FileUpload,
-                    enabled = !recorderState.isRecording,
+                    enabled = !recorderState.isRecording && pendingClip == null && !isUploadingNow,
                     onClick = onImportAudioFile,
                 )
             },
         )
+
+        AnimatedVisibility(
+            visible = lastUploaded != null && !recorderState.isRecording && pendingClip == null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            lastUploaded?.let { info ->
+                val palette = speakrLook.palette
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.successContainer.copy(alpha = 0.75f))
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = palette.onSuccessContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Uploaded \"${info.title}\"",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.onSuccessContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (info.hadNotes) "Audio and notes sent to Speakr" else "Sent to Speakr for processing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.onSuccessContainer.copy(alpha = 0.85f),
+                                maxLines = 1,
+                            )
+                        }
+                        TextButton(
+                            onClick = { onOpenUploadedRecording(info.recordingId) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Open", color = palette.onSuccessContainer, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(
+                            onClick = onDismissUploadedBanner,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Dismiss upload banner",
+                                tint = palette.onSuccessContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        }
 
         if (isTabletop) {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -213,12 +317,16 @@ fun RecordScreen(
                 ) {
                     RecorderStudioCard(
                         state = recorderState,
+                        pendingClip = pendingClip,
+                        isUploadingNow = isUploadingNow,
                         compact = true,
                         onStart = onStartRecording,
                         onPause = onPauseRecording,
                         onResume = onResumeRecording,
                         onStop = onStopAndSave,
                         onCancel = onCancelRecording,
+                        onUploadPending = onUploadPendingClip,
+                        onDiscardPending = requestDiscardPending,
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -278,11 +386,15 @@ fun RecordScreen(
                 ) {
                     RecorderStudioCard(
                         state = recorderState,
+                        pendingClip = pendingClip,
+                        isUploadingNow = isUploadingNow,
                         onStart = onStartRecording,
                         onPause = onPauseRecording,
                         onResume = onResumeRecording,
                         onStop = onStopAndSave,
                         onCancel = onCancelRecording,
+                        onUploadPending = onUploadPendingClip,
+                        onDiscardPending = requestDiscardPending,
                     )
                     CaptureMetadataCard(
                         title = title,
@@ -335,11 +447,15 @@ fun RecordScreen(
             ) {
                 RecorderStudioCard(
                     state = recorderState,
+                    pendingClip = pendingClip,
+                    isUploadingNow = isUploadingNow,
                     onStart = onStartRecording,
                     onPause = onPauseRecording,
                     onResume = onResumeRecording,
                     onStop = onStopAndSave,
                     onCancel = onCancelRecording,
+                    onUploadPending = onUploadPendingClip,
+                    onDiscardPending = requestDiscardPending,
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SectionLabel("Live Meeting Notes")
@@ -375,19 +491,103 @@ fun RecordScreen(
             }
         }
     }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("Discard recording?") },
+            text = { Text("This will permanently delete the recorded audio clip and clear your current meeting notes.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDiscardPendingClip()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = speakrLook.palette.danger),
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text("Keep") }
+            },
+        )
+    }
 }
 
 @Composable
 private fun RecorderStudioCard(
     state: RecorderState,
+    pendingClip: PendingRecordedClip? = null,
+    isUploadingNow: Boolean = false,
     compact: Boolean = false,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
     onCancel: () -> Unit,
+    onUploadPending: () -> Unit = {},
+    onDiscardPending: () -> Unit = {},
 ) {
     val palette = speakrLook.palette
+    val isReview = !state.isRecording && pendingClip != null
+    if (isReview) {
+        SpeakrCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                StatusPill(
+                    text = if (isUploadingNow) "UPLOADING" else "READY TO UPLOAD",
+                    tone = if (isUploadingNow) StatusTone.PROCESSING else StatusTone.SUCCESS,
+                )
+                Text(
+                    text = formatDuration(pendingClip!!.durationSec),
+                    style = MaterialTheme.typography.titleLarge.merge(MonoTextStyle).copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDiscardPending,
+                    enabled = !isUploadingNow,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Discard", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = onUploadPending,
+                    enabled = !isUploadingNow,
+                    modifier = Modifier.weight(1.4f),
+                ) {
+                    if (isUploadingNow) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Uploading…", maxLines = 1, softWrap = false)
+                    } else {
+                        Icon(Icons.Outlined.CloudUpload, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Upload", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+        return
+    }
+
     SpeakrCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = if (compact) PaddingValues(horizontal = 20.dp, vertical = 12.dp) else PaddingValues(20.dp),
@@ -407,6 +607,7 @@ private fun RecorderStudioCard(
                         icon = Icons.Filled.FiberManualRecord,
                     )
                     state.isPaused -> StatusPill(text = "PAUSED", tone = StatusTone.WARNING)
+                    isUploadingNow -> StatusPill(text = "UPLOADING", tone = StatusTone.PROCESSING)
                     else -> StatusPill(text = "READY", tone = StatusTone.NEUTRAL)
                 }
             }
@@ -459,6 +660,7 @@ private fun RecorderStudioCard(
             if (!state.isRecording) {
                 Surface(
                     onClick = onStart,
+                    enabled = !isUploadingNow,
                     shape = CircleShape,
                     color = palette.danger,
                     contentColor = MaterialTheme.colorScheme.onError,
@@ -506,11 +708,11 @@ private fun RecorderStudioCard(
                         onClick = onStop,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         shape = RoundedCornerShape(26.dp),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 13.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 13.dp),
                     ) {
                         Icon(Icons.Filled.Stop, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Stop & Save", maxLines = 1, softWrap = false)
+                        Text("Stop", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -598,10 +800,13 @@ private fun CaptureMetadataCard(
                     DropdownMenuItem(
                         text = { Text("No folder") },
                         trailingIcon = if (selectedFolderId == null) {
-                            { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
+                            { Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
                         } else null,
                         onClick = { onSelectFolder(null); showFolderMenu = false },
                     )
+                    if (folders.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                     folders.forEach { folder ->
                         val fColor = SpeakrColors.parseHex(folder.color, SpeakrColors.FOLDER_FALLBACK)
                         DropdownMenuItem(
@@ -954,9 +1159,14 @@ private fun UploadQueueSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SectionLabel("Upload queue (${localUploads.size})")
-            TextButton(onClick = onRetry) { Text("Sync now") }
+            SectionLabel("Offline upload queue (${localUploads.size})")
+            TextButton(onClick = onRetry) { Text("Upload now") }
         }
+        Text(
+            text = "Uploads automatically when connected.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(Modifier.height(6.dp))
         localUploads.take(6).forEach { item ->
             Row(
@@ -978,10 +1188,11 @@ private fun UploadQueueSection(
                                 when (item.status) {
                                     "UPLOADING" -> "Uploading..."
                                     "FAILED" -> item.errorMessage ?: "Upload failed"
-                                    else -> "Queued for upload"
+                                    else -> item.errorMessage?.takeIf { it.isNotBlank() } ?: "Waiting for connection"
                                 },
                             )
                             if (item.durationSec > 0) append(" · ${formatDuration(item.durationSec)}")
+                            if (item.notes.isNotBlank()) append(" · notes attached")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (item.status == "FAILED") speakrLook.palette.danger else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -997,12 +1208,12 @@ private fun UploadQueueSection(
                         else -> StatusTone.PENDING
                     },
                 )
-                if (item.status == "FAILED") {
+                if (item.status == "FAILED" || item.status == "QUEUED") {
                     IconButton(
                         onClick = { onDismiss(item.idempotencyKey) },
                         modifier = Modifier.size(28.dp),
                     ) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Remove failed upload", modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Close, contentDescription = "Remove queued upload", modifier = Modifier.size(16.dp))
                     }
                 }
             }

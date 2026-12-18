@@ -90,10 +90,48 @@ class AudioPlayerController(
             if (cached != null) {
                 prepareAsyncFromFile(gen, cached, initialPositionSec)
             } else {
+                // Fast pre-flight Range probe (<30ms) so missing/deleted audio (HTTP 404/410)
+                // fails immediately instead of letting Android MediaPlayer retry 10x (~30s).
+                val probeError = probeAudioStream(streamUrl, headers)
+                if (gen != loadGeneration) return@launch
+                if (probeError != null) {
+                    _state.value = _state.value.copy(
+                        isBuffering = false,
+                        isPlaying = false,
+                        error = probeError,
+                    )
+                    return@launch
+                }
                 // Stream directly over HTTP Range requests with prepareAsync() so playback
-                // starts in <300ms without blocking the UI thread or downloading the full file.
+                // starts quickly without downloading the full file.
                 prepareAsyncStreaming(gen, recordingId, streamUrl, headers, initialPositionSec)
             }
+        }
+    }
+
+    /**
+     * Checks that the remote audio endpoint is reachable and returns 200/206 before handing
+     * the URL to Android's MediaPlayer (which otherwise retries HTTP 404 for ~30 seconds).
+     */
+    private suspend fun probeAudioStream(
+        streamUrl: String,
+        headers: Map<String, String>,
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val reqBuilder = Request.Builder()
+                .url(streamUrl)
+                .header("Range", "bytes=0-0")
+            headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+            okHttp.newCall(reqBuilder.build()).execute().use { resp ->
+                when (resp.code) {
+                    200, 206 -> null
+                    404, 410 -> "Audio file is not available on server"
+                    401, 403 -> "Not authorized to play this audio"
+                    else -> "Unable to load audio (HTTP ${resp.code})"
+                }
+            }
+        } catch (e: Exception) {
+            e.message ?: "Unable to reach server for audio playback"
         }
     }
 

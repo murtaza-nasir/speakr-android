@@ -83,6 +83,7 @@ fun OrganizeManagementPane(
     tags: List<TagEntity>,
     speakers: List<SpeakerEntity>,
     connector: TranscriptionConnectorDto? = null,
+    autoProcessingEnabled: Boolean = false,
     initialSubTab: OrganizeSubTab = OrganizeSubTab.FOLDERS,
     onSaveFolder: (FolderFormValues) -> Unit,
     onDeleteFolder: (Long) -> Unit,
@@ -317,6 +318,7 @@ fun OrganizeManagementPane(
         TagEditorSheet(
             editing = editingTag,
             connector = connector,
+            autoProcessingEnabled = autoProcessingEnabled,
             onSave = onSaveTag,
             onDismiss = { showNewTag = false; editingTag = null },
         )
