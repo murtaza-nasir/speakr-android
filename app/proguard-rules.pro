@@ -1,0 +1,9 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep,includedescriptorclasses class io.github.murtazanasir.speakr.data.api.** { *; }
+-keep class io.github.murtazanasir.speakr.data.repo.*Payload { *; }
+-keep class io.github.murtazanasir.speakr.data.repo.*Payload$Companion { *; }
+-keep class io.github.murtazanasir.speakr.data.repo.*Payload$$serializer { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn kotlinx.serialization.**
+-dontwarn com.google.errorprone.annotations.**

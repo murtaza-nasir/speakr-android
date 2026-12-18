@@ -1,0 +1,135 @@
+package io.github.murtazanasir.speakr
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import io.github.murtazanasir.speakr.data.api.TagDto
+import io.github.murtazanasir.speakr.data.repo.RecordingItem
+import io.github.murtazanasir.speakr.ui.look.SpeakrColorScheme
+import io.github.murtazanasir.speakr.ui.look.SpeakrColors
+import io.github.murtazanasir.speakr.ui.look.SpeakrTokens
+import io.github.murtazanasir.speakr.ui.look.formatDuration
+import io.github.murtazanasir.speakr.ui.look.formatFileSize
+import io.github.murtazanasir.speakr.ui.recordings.RecordingFilterState
+import io.github.murtazanasir.speakr.ui.recordings.RecordingSort
+import io.github.murtazanasir.speakr.ui.recordings.applyRecordingFilters
+import io.github.murtazanasir.speakr.ui.shell.AdaptiveLayoutState
+import io.github.murtazanasir.speakr.ui.shell.FoldingPosture
+import io.github.murtazanasir.speakr.ui.shell.LayoutWidthClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpeakrLogicTest {
+
+    @Test
+    fun speakerIndexing_preservesFirstAppearanceOrder() {
+        val map = SpeakrColors.speakerIndex(listOf("Murtaza", "Alex", "Murtaza", "", "Priya"))
+        assertEquals(mapOf("Murtaza" to 0, "Alex" to 1, "Priya" to 2), map)
+    }
+
+    @Test
+    fun contrastOn_selectsBlackOnLightAndWhiteOnDark() {
+        assertEquals(Color.Black, SpeakrColors.contrastOn(Color.White))
+        assertEquals(Color.White, SpeakrColors.contrastOn(Color(0xFF2563EB)))
+    }
+
+    @Test
+    fun formatters_renderExpectedStrings() {
+        assertEquals("0:00", formatDuration(0.0))
+        assertEquals("5:09", formatDuration(309.0))
+        assertEquals("1:02:03", formatDuration(3723.0))
+        assertEquals("512 B", formatFileSize(512))
+        assertEquals("2.5 MB", formatFileSize((2.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun foldableAdaptiveBreakpoints_configurePhoneFoldAndTablet() {
+        val phone = AdaptiveLayoutState(411.dp, 891.dp, FoldingPosture.Normal)
+        assertEquals(LayoutWidthClass.COMPACT, phone.widthClass)
+        assertFalse(phone.useNavigationRail)
+        assertFalse(phone.showTwoPaneListDetail)
+
+        val foldOpen = AdaptiveLayoutState(841.dp, 701.dp, FoldingPosture.Normal)
+        assertEquals(LayoutWidthClass.EXPANDED, foldOpen.widthClass)
+        assertTrue(foldOpen.useNavigationRail)
+        assertTrue(foldOpen.showTwoPaneListDetail)
+        assertFalse(foldOpen.showSplitDetailPanels)
+
+        val foldBook = AdaptiveLayoutState(680.dp, 701.dp, FoldingPosture.Book(24, true))
+        assertTrue(foldBook.showTwoPaneListDetail)
+        assertEquals(0.48f, foldBook.listPaneWeight, 0.001f)
+
+        val tablet = AdaptiveLayoutState(1280.dp, 800.dp, FoldingPosture.Normal)
+        assertTrue(tablet.showTwoPaneListDetail)
+        assertTrue(tablet.showSplitDetailPanels)
+    }
+
+    @Test
+    fun allSixColorSchemes_produceValidLightAndDarkPalettes() {
+        SpeakrColorScheme.entries.forEach { scheme ->
+            val light = SpeakrTokens.palette(dark = false, scheme = scheme)
+            val dark = SpeakrTokens.palette(dark = true, scheme = scheme)
+            assertEquals(scheme.primary, light.primary)
+            assertEquals(scheme.primary, dark.primary)
+            assertFalse(light.dark)
+            assertTrue(dark.dark)
+        }
+    }
+
+    @Test
+    fun recordingFilters_filterAndSortAccurately() {
+        val sample = listOf(
+            sampleRec(1, "Alpha Standup", duration = 120.0, starred = true, inbox = true),
+            sampleRec(2, "Beta Architecture", duration = 900.0, folderId = 5, archived = false),
+            sampleRec(3, "Old Archived Sync", duration = 300.0, archived = true),
+        )
+        assertEquals(listOf(2L, 1L), applyRecordingFilters(sample, RecordingFilterState(sort = RecordingSort.LONGEST)).map { it.id })
+        assertEquals(listOf(1L, 2L), applyRecordingFilters(sample, RecordingFilterState(sort = RecordingSort.SHORTEST)).map { it.id })
+        assertEquals(listOf(1L), applyRecordingFilters(sample, RecordingFilterState(onlyStarred = true)).map { it.id })
+        assertEquals(listOf(3L), applyRecordingFilters(sample, RecordingFilterState(showArchived = true)).map { it.id })
+        assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(folderId = 5)).map { it.id })
+        assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(query = "arch")).map { it.id })
+        assertEquals(listOf(2L), applyRecordingFilters(sample, RecordingFilterState(dateFrom = "2026-12-12", dateTo = "2026-12-12")).map { it.id })
+        assertEquals(listOf(2L, 1L), applyRecordingFilters(sample, RecordingFilterState(tagIds = setOf(1L))).map { it.id })
+        assertEquals(emptyList<Long>(), applyRecordingFilters(sample, RecordingFilterState(tagIds = setOf(1L, 99L))).map { it.id })
+    }
+
+    private fun sampleRec(
+        id: Long,
+        title: String,
+        duration: Double,
+        starred: Boolean = false,
+        inbox: Boolean = false,
+        archived: Boolean = false,
+        folderId: Long? = null,
+    ) = RecordingItem(
+        id = id,
+        title = title,
+        status = "completed",
+        audioDuration = duration,
+        fileSize = 1024,
+        createdAt = "2026-12-1${id}T10:00:00Z",
+        updatedAt = "2026-12-1${id}T10:00:00Z",
+        meetingDate = null,
+        participants = null,
+        folderId = folderId,
+        folderName = folderId?.let { "Engineering" },
+        folderColor = "#10B981",
+        tags = listOf(TagDto(id = 1, name = "Work", color = "#2563EB")),
+        hasTranscription = true,
+        hasSummary = true,
+        hasTranslation = false,
+        isInbox = inbox,
+        isHighlighted = starred,
+        isArchived = archived,
+        isShared = false,
+        keepAudioOnly = false,
+        deletionExempt = false,
+        audioDeleted = false,
+        ownerName = null,
+        sharePermission = null,
+        attachmentCount = 0,
+        summaryPreview = "Summary preview",
+    )
+}

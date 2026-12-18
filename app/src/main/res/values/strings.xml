@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speakr</string>
+    <string name="tile_record_label">Record in Speakr</string>
+    <string name="shortcut_record_short">Record</string>
+    <string name="shortcut_record_long">Start audio recording</string>
+    <string name="shortcut_inquire_short">Ask Ambrose</string>
+    <string name="shortcut_inquire_long">Ask across recordings</string>
+</resources>

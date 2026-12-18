@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_record"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_record_short"
+        android:shortcutLongLabel="@string/shortcut_record_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="speakr://record"
+            android:targetPackage="@string/shortcut_package"
+            android:targetClass="io.github.murtazanasir.speakr.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="ask_ambrose"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_inquire_short"
+        android:shortcutLongLabel="@string/shortcut_inquire_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="speakr://inquire"
+            android:targetPackage="@string/shortcut_package"
+            android:targetClass="io.github.murtazanasir.speakr.ui.MainActivity" />
+    </shortcut>
+</shortcuts>
