@@ -3,6 +3,7 @@ package io.github.murtazanasir.speakr
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.murtazanasir.speakr.data.api.RecordingDto
+import io.github.murtazanasir.speakr.data.api.isVideoMedia
 import io.github.murtazanasir.speakr.data.api.TagDto
 import io.github.murtazanasir.speakr.data.db.RecordingEntity
 import io.github.murtazanasir.speakr.data.repo.RecordingItem
@@ -206,4 +207,25 @@ class SpeakrLogicTest {
         attachmentCount = 0,
         summaryPreview = "Summary preview",
     )
+
+    @Test
+    fun `isVideoMedia matches video mime types and falls back to extension on older servers`() {
+        assertTrue(isVideoMedia("video/mp4", "clip.m4a", keepAudioOnly = false))
+        assertTrue(isVideoMedia("video/webm", null, keepAudioOnly = true))
+        assertFalse(isVideoMedia("audio/mp4", "demo.mp4", keepAudioOnly = false))
+        assertTrue(isVideoMedia(null, "demo.mp4", keepAudioOnly = false))
+        assertTrue(isVideoMedia(null, "meeting.WEBM", keepAudioOnly = false))
+        assertFalse(isVideoMedia(null, "demo.mp4", keepAudioOnly = true))
+        assertFalse(isVideoMedia(null, "notes.m4a", keepAudioOnly = false))
+    }
+
+    @Test
+    fun `showsVideoMark hides badge when audio has been deleted`() {
+        val activeVideo = sampleRec(1, "Demo", 60.0).copy(mimeType = "video/mp4", audioDeleted = false)
+        val removedVideo = activeVideo.copy(audioDeleted = true)
+        assertTrue(activeVideo.isVideo)
+        assertTrue(activeVideo.showsVideoMark)
+        assertTrue(removedVideo.isVideo)
+        assertFalse(removedVideo.showsVideoMark)
+    }
 }

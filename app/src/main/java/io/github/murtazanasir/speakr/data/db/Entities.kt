@@ -41,6 +41,8 @@ data class RecordingEntity(
     val sharePermission: String?,
     val attachmentCount: Int,
     val summaryPreview: String?,
+    val mimeType: String? = null,
+    val originalFilename: String? = null,
 )
 
 @Entity(tableName = "recording_details")

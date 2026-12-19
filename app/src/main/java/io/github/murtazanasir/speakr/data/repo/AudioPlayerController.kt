@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
+import android.view.Surface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,10 +30,18 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val speed: Float = 1.0f,
     val error: String? = null,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
 ) {
     val progress: Float
         get() = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val positionSec: Double get() = positionMs / 1000.0
+    val videoAspectRatio: Float
+        get() = if (videoWidth > 0 && videoHeight > 0) {
+            (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.5f, 2.4f)
+        } else {
+            16f / 9f
+        }
 }
 
 /**
@@ -47,6 +56,34 @@ class AudioPlayerController(
     private var player: MediaPlayer? = null
     private var tickerJob: Job? = null
     private var loadGeneration: Long = 0L
+    private var currentSurface: Surface? = null
+    private var surfaceOwnerRecordingId: Long? = null
+
+    /**
+     * Binds a [Surface] (inline TextureView or fullscreen dialog TextureView) so video frames
+     * render directly from the active [MediaPlayer]. Re-binds immediately if this recording is
+     * already loaded; otherwise remembered and applied as soon as preparation finishes.
+     */
+    fun attachVideoSurface(recordingId: Long, surface: Surface?) {
+        currentSurface = surface
+        surfaceOwnerRecordingId = if (surface != null) recordingId else null
+        val mp = player ?: return
+        if (_state.value.recordingId == recordingId) {
+            runCatching { mp.setSurface(surface) }
+        }
+    }
+
+    /**
+     * Releases the video surface binding only if [surface] is still the active surface.
+     * Checking identity prevents a closing inline TextureView from clobbering a newly
+     * attached fullscreen TextureView (and vice versa).
+     */
+    fun detachVideoSurface(surface: Surface?) {
+        if (surface != null && surface !== currentSurface) return
+        currentSurface = null
+        surfaceOwnerRecordingId = null
+        runCatching { player?.setSurface(null) }
+    }
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -83,6 +120,8 @@ class AudioPlayerController(
             isBuffering = true,
             positionMs = initialPosMs,
             error = null,
+            videoWidth = 0,
+            videoHeight = 0,
         )
 
         scope.launch {
@@ -146,6 +185,14 @@ class AudioPlayerController(
             val mp = MediaPlayer().apply {
                 setAudioAttributes(speechAudioAttributes())
                 setDataSource(context, Uri.parse(streamUrl), headers)
+                if (currentSurface != null && surfaceOwnerRecordingId == recordingId) {
+                    runCatching { setSurface(currentSurface) }
+                }
+                setOnVideoSizeChangedListener { _, width, height ->
+                    if (gen == loadGeneration && width > 0 && height > 0) {
+                        _state.value = _state.value.copy(videoWidth = width, videoHeight = height)
+                    }
+                }
                 setOnPreparedListener { ready ->
                     if (gen != loadGeneration) {
                         runCatching { ready.release() }
@@ -219,6 +266,14 @@ class AudioPlayerController(
             val mp = MediaPlayer().apply {
                 setAudioAttributes(speechAudioAttributes())
                 setDataSource(context, Uri.fromFile(localFile))
+                if (currentSurface != null && surfaceOwnerRecordingId == _state.value.recordingId) {
+                    runCatching { setSurface(currentSurface) }
+                }
+                setOnVideoSizeChangedListener { _, width, height ->
+                    if (gen == loadGeneration && width > 0 && height > 0) {
+                        _state.value = _state.value.copy(videoWidth = width, videoHeight = height)
+                    }
+                }
                 setOnPreparedListener { ready ->
                     if (gen != loadGeneration) {
                         runCatching { ready.release() }
@@ -258,9 +313,14 @@ class AudioPlayerController(
     }
 
     private fun onPlayerPrepared(mp: MediaPlayer, initialPositionSec: Double?) {
+        if (currentSurface != null && surfaceOwnerRecordingId == _state.value.recordingId) {
+            runCatching { mp.setSurface(currentSurface) }
+        }
         val spd = _state.value.speed
         runCatching { mp.playbackParams = PlaybackParams().setSpeed(spd) }
         val dur = mp.duration.coerceAtLeast(0)
+        val vw = runCatching { mp.videoWidth }.getOrDefault(0)
+        val vh = runCatching { mp.videoHeight }.getOrDefault(0)
         if (initialPositionSec != null && initialPositionSec > 0 && dur > 0) {
             mp.seekTo((initialPositionSec * 1000).toInt().coerceIn(0, dur))
         }
@@ -272,6 +332,8 @@ class AudioPlayerController(
             isPlaying = true,
             durationMs = dur.toLong(),
             positionMs = posMs,
+            videoWidth = if (vw > 0) vw else _state.value.videoWidth,
+            videoHeight = if (vh > 0) vh else _state.value.videoHeight,
         )
         startTicker()
     }
@@ -400,6 +462,7 @@ class AudioPlayerController(
     private fun releasePlayer() {
         tickerJob?.cancel()
         runCatching {
+            player?.setSurface(null)
             player?.stop()
             player?.release()
         }

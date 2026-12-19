@@ -206,6 +206,8 @@ data class RecordingDto(
     val status: String = "pending",
     @SerialName("audio_duration") val audioDuration: Double? = null,
     @SerialName("file_size") val fileSize: Long? = null,
+    @SerialName("original_filename") val originalFilename: String? = null,
+    @SerialName("mime_type") val mimeType: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("meeting_date") val meetingDate: String? = null,
@@ -244,6 +246,29 @@ data class RecordingDto(
      */
     val isAudioRemoved: Boolean
         get() = audioDeleted || audioAvailable == false || !audioDeletedAt.isNullOrBlank()
+
+    val isVideoRecording: Boolean
+        get() = isVideoMedia(mimeType, originalFilename, keepAudioOnly)
+}
+
+private val VIDEO_FILE_EXTENSIONS = setOf("mp4", "m4v", "webm", "mkv", "mov", "avi", "ogv", "3gp")
+
+/**
+ * Matches Speakr Web's `isVideoRecording` (`mime_type.startsWith('video/')`), with a
+ * filename-extension fallback for older servers (<= v0.12.7) whose list endpoint
+ * omitted `mime_type` (unless `keepAudioOnly` stripped the video stream).
+ */
+internal fun isVideoMedia(
+    mimeType: String?,
+    originalFilename: String?,
+    keepAudioOnly: Boolean = false,
+): Boolean {
+    if (!mimeType.isNullOrBlank()) {
+        return mimeType.startsWith("video/", ignoreCase = true)
+    }
+    if (keepAudioOnly) return false
+    val ext = originalFilename?.substringAfterLast('.', missingDelimiterValue = "")?.lowercase()
+    return ext != null && ext in VIDEO_FILE_EXTENSIONS
 }
 
 @Serializable

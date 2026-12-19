@@ -880,6 +880,12 @@ fun AppRoot(
                                         graph.audioPlayer.setSpeed(spd)
                                         scope.launch { graph.prefs.setPlaybackSpeed(spd) }
                                     },
+                                    onAttachVideoSurface = { surface ->
+                                        graph.audioPlayer.attachVideoSurface(rec.id, surface)
+                                    },
+                                    onDetachVideoSurface = { surface ->
+                                        graph.audioPlayer.detachVideoSurface(surface)
+                                    },
                                     onToggleStar = { scope.launch { runCatching { graph.repository.toggleStar(rec.id) } } },
                                     onToggleInbox = {
                                         scope.launch {

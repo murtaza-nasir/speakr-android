@@ -11,6 +11,7 @@ import io.github.murtazanasir.speakr.data.api.SpeakrApi
 import io.github.murtazanasir.speakr.data.api.TagDto
 import io.github.murtazanasir.speakr.data.api.TranscriptResponseDto
 import io.github.murtazanasir.speakr.data.api.TranscriptSegmentDto
+import io.github.murtazanasir.speakr.data.api.isVideoMedia
 import io.github.murtazanasir.speakr.data.auth.SessionStore
 import io.github.murtazanasir.speakr.data.db.FolderEntity
 import io.github.murtazanasir.speakr.data.db.LocalUploadEntity
@@ -66,7 +67,17 @@ data class RecordingItem(
     val sharePermission: String?,
     val attachmentCount: Int,
     val summaryPreview: String?,
-)
+    val mimeType: String? = null,
+    val originalFilename: String? = null,
+) {
+    /** True when the stored media file is a video (mirrors Speakr Web `isVideoRecording`). */
+    val isVideo: Boolean
+        get() = isVideoMedia(mimeType, originalFilename, keepAudioOnly)
+
+    /** Mirrors Speakr Web `showsVideoMark`: video recording whose media has not been removed. */
+    val showsVideoMark: Boolean
+        get() = isVideo && !audioDeleted
+}
 
 data class RecordingDetail(
     val recordingId: Long,
@@ -642,6 +653,8 @@ class SpeakrRepository(
         sharePermission = share?.permission,
         attachmentCount = attachmentCount,
         summaryPreview = summary?.take(220),
+        mimeType = mimeType,
+        originalFilename = originalFilename,
     )
 
     private fun RecordingEntity.toDomain(): RecordingItem = RecordingItem(
@@ -672,6 +685,8 @@ class SpeakrRepository(
         sharePermission = sharePermission,
         attachmentCount = attachmentCount,
         summaryPreview = summaryPreview,
+        mimeType = mimeType,
+        originalFilename = originalFilename,
     )
 
     private fun RecordingDetailEntity.toDomain(): RecordingDetail = RecordingDetail(
@@ -761,5 +776,7 @@ internal fun mergeRecordingPatch(existing: RecordingEntity, dto: RecordingDto): 
             null
         },
         hasSummary = existing.hasSummary || dto.hasSummary || !dto.summary.isNullOrBlank(),
+        mimeType = dto.mimeType?.takeIf { it.isNotBlank() } ?: existing.mimeType,
+        originalFilename = dto.originalFilename?.takeIf { it.isNotBlank() } ?: existing.originalFilename,
     )
 }

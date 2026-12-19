@@ -1,7 +1,13 @@
 package io.github.murtazanasir.speakr.ui.recordings
 
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -17,11 +23,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.size
@@ -40,10 +49,13 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.MoreVert
@@ -53,6 +65,8 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,6 +76,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -76,9 +92,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.murtazanasir.speakr.data.api.JobStatusDto
 import io.github.murtazanasir.speakr.data.api.TranscriptSegmentDto
 import io.github.murtazanasir.speakr.data.repo.PlaybackState
@@ -140,6 +160,8 @@ fun RecordingDetailPane(
     onSeekFraction: (Float) -> Unit,
     onSkipSec: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onAttachVideoSurface: (Surface?) -> Unit = {},
+    onDetachVideoSurface: (Surface?) -> Unit = {},
     onToggleStar: () -> Unit,
     onToggleInbox: () -> Unit,
     onToggleArchive: () -> Unit,
@@ -178,8 +200,11 @@ fun RecordingDetailPane(
         mutableStateOf(defaultDetailTab(initiallyHasSummary))
     }
     var showOverflow by remember { mutableStateOf(false) }
+    var videoVisible by rememberSaveable(recording.id) { mutableStateOf(true) }
+    var videoFullscreen by remember(recording.id) { mutableStateOf(false) }
 
     val isThisPlaying = playbackState.recordingId == recording.id
+    val hasVideo = recording.showsVideoMark
 
     Column(
         modifier = modifier
@@ -418,6 +443,18 @@ fun RecordingDetailPane(
                     playbackState = playbackState,
                     positionMsFlow = positionMsFlow,
                     durationFallbackSec = durationFallback,
+                    isVideo = hasVideo,
+                    videoVisible = videoVisible,
+                    videoFullscreen = videoFullscreen,
+                    isWideLayout = layout.showTwoPaneListDetail,
+                    onToggleVideoVisible = { videoVisible = !videoVisible },
+                    onOpenVideoFullscreen = {
+                        videoVisible = true
+                        videoFullscreen = true
+                        if (!isThisPlaying) onPlayOrSeek(null)
+                    },
+                    onAttachVideoSurface = onAttachVideoSurface,
+                    onDetachVideoSurface = onDetachVideoSurface,
                     onPlayOrToggle = {
                         if (isThisPlaying) onTogglePlayPause() else onPlayOrSeek(null)
                     },
@@ -428,6 +465,30 @@ fun RecordingDetailPane(
                     onSkipSec = onSkipSec,
                     onSelectSpeed = onSelectSpeed,
                     onTapSpeaker = { spk -> onOpenSpeakers(spk) },
+                )
+            }
+
+            if (hasVideo && videoFullscreen) {
+                FullscreenVideoDialog(
+                    title = recording.title,
+                    segments = segments,
+                    speakerIndexMap = speakerIndexMap,
+                    isThisPlaying = isThisPlaying,
+                    playbackState = playbackState,
+                    positionMsFlow = positionMsFlow,
+                    durationFallbackSec = durationFallback,
+                    onAttachVideoSurface = onAttachVideoSurface,
+                    onDetachVideoSurface = onDetachVideoSurface,
+                    onPlayOrToggle = {
+                        if (isThisPlaying) onTogglePlayPause() else onPlayOrSeek(null)
+                    },
+                    onSeekFraction = { frac ->
+                        if (isThisPlaying) onSeekFraction(frac)
+                        else onPlayOrSeek(durationFallback * frac)
+                    },
+                    onSkipSec = onSkipSec,
+                    onSelectSpeed = onSelectSpeed,
+                    onDismiss = { videoFullscreen = false },
                 )
             }
         }
@@ -636,6 +697,14 @@ private fun AudioPlayerCard(
     playbackState: PlaybackState,
     positionMsFlow: StateFlow<Long>?,
     durationFallbackSec: Double,
+    isVideo: Boolean,
+    videoVisible: Boolean,
+    videoFullscreen: Boolean,
+    isWideLayout: Boolean,
+    onToggleVideoVisible: () -> Unit,
+    onOpenVideoFullscreen: () -> Unit,
+    onAttachVideoSurface: (Surface?) -> Unit,
+    onDetachVideoSurface: (Surface?) -> Unit,
     onPlayOrToggle: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onSkipSec: (Int) -> Unit,
@@ -675,7 +744,7 @@ private fun AudioPlayerCard(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        // Top strip: active speaker pill + elapsed / total clock
+        // Top strip: active speaker pill + video controls (when video) + elapsed / total clock
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -693,23 +762,142 @@ private fun AudioPlayerCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        Icons.Outlined.GraphicEq,
+                        if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.GraphicEq,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (isThisPlaying && playbackState.isPlaying) "Playing" else "Audio",
+                        text = when {
+                            isThisPlaying && playbackState.isPlaying -> "Playing"
+                            isVideo -> "Video"
+                            else -> "Audio"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            Text(
-                text = "${formatDuration(posSec)} / ${formatDuration(totalSec)}",
-                style = MaterialTheme.typography.labelMedium.merge(MonoTextStyle).copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isVideo) {
+                    IconButton(
+                        onClick = onToggleVideoVisible,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (videoVisible) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,
+                            contentDescription = if (videoVisible) "Hide video" else "Show video",
+                            tint = if (videoVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenVideoFullscreen,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Fullscreen,
+                            contentDescription = "Fullscreen video",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "${formatDuration(posSec)} / ${formatDuration(totalSec)}",
+                    style = MaterialTheme.typography.labelMedium.merge(MonoTextStyle).copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isVideo && videoVisible && !videoFullscreen,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = if (isWideLayout) 250.dp else 210.dp)
+                        .clip(speakrLook.fieldShape)
+                        .background(Color.Black)
+                        .clickable { onPlayOrToggle() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isThisPlaying) {
+                        VideoSurfaceBox(
+                            onAttachSurface = onAttachVideoSurface,
+                            onDetachSurface = onDetachVideoSurface,
+                            modifier = Modifier
+                                .aspectRatio(playbackState.videoAspectRatio, matchHeightConstraintsFirst = true)
+                                .fillMaxSize(),
+                        )
+                        if (playbackState.isBuffering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                                color = Color.White,
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.PlayArrow,
+                                            contentDescription = "Play video",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Tap to play video",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenVideoFullscreen,
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(32.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Fullscreen,
+                                contentDescription = "Fullscreen video",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -841,6 +1029,262 @@ private fun AudioPlayerCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = speakrLook.palette.danger,
             )
+        }
+    }
+}
+
+@Composable
+private fun VideoSurfaceBox(
+    onAttachSurface: (Surface?) -> Unit,
+    onDetachSurface: (Surface?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeSurface = remember { arrayOfNulls<Surface>(1) }
+    DisposableEffect(Unit) {
+        onDispose {
+            activeSurface[0]?.let { s ->
+                onDetachSurface(s)
+                runCatching { s.release() }
+                activeSurface[0] = null
+            }
+        }
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = true
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        activeSurface[0]?.let { old ->
+                            onDetachSurface(old)
+                            runCatching { old.release() }
+                        }
+                        val surface = Surface(st)
+                        activeSurface[0] = surface
+                        onAttachSurface(surface)
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        activeSurface[0]?.let { old ->
+                            onDetachSurface(old)
+                            runCatching { old.release() }
+                            activeSurface[0] = null
+                        }
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun FullscreenVideoDialog(
+    title: String,
+    segments: List<TranscriptSegmentDto>,
+    speakerIndexMap: Map<String, Int>,
+    isThisPlaying: Boolean,
+    playbackState: PlaybackState,
+    positionMsFlow: StateFlow<Long>?,
+    durationFallbackSec: Double,
+    onAttachVideoSurface: (Surface?) -> Unit,
+    onDetachVideoSurface: (Surface?) -> Unit,
+    onPlayOrToggle: () -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onSkipSec: (Int) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val livePosMs = if (isThisPlaying) {
+        positionMsFlow?.collectAsState()?.value ?: playbackState.positionMs
+    } else {
+        0L
+    }
+    val posSec = if (isThisPlaying) livePosMs / 1000.0 else 0.0
+    val totalSec = if (isThisPlaying && playbackState.durationMs > 0) {
+        playbackState.durationMs / 1000.0
+    } else {
+        durationFallbackSec
+    }
+    val progress = if (totalSec > 0.0) (posSec / totalSec).toFloat().coerceIn(0f, 1f) else 0f
+    val activeSpeaker = remember(segments, isThisPlaying, posSec) {
+        if (!isThisPlaying) null
+        else {
+            val idx = findActiveSegmentIndex(segments, posSec)
+            segments.getOrNull(idx)?.speaker?.takeIf { it.isNotBlank() }
+        }
+    }
+    var showHud by remember { mutableStateOf(true) }
+    val speedOptions = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f)
+
+    LaunchedEffect(showHud, playbackState.isPlaying) {
+        if (showHud && playbackState.isPlaying) {
+            delay(3500)
+            showHud = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable { showHud = !showHud },
+            contentAlignment = Alignment.Center,
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+                val videoAspect = playbackState.videoAspectRatio
+                val videoMod = if (videoAspect >= containerAspect) {
+                    Modifier.fillMaxWidth().aspectRatio(videoAspect)
+                } else {
+                    Modifier.fillMaxHeight().aspectRatio(videoAspect)
+                }
+                VideoSurfaceBox(
+                    onAttachSurface = onAttachVideoSurface,
+                    onDetachSurface = onDetachVideoSurface,
+                    modifier = videoMod,
+                )
+            }
+
+            if (isThisPlaying && playbackState.isBuffering) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(36.dp),
+                    strokeWidth = 3.dp,
+                    color = Color.White,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Top overlay bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!activeSpeaker.isNullOrBlank()) {
+                                Text(
+                                    text = activeSpeaker,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                Icons.Outlined.FullscreenExit,
+                                contentDescription = "Exit fullscreen",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
+                    // Bottom transport HUD
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .background(Color.Black.copy(alpha = 0.68f))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Slider(
+                            value = progress,
+                            onValueChange = { onSeekFraction(it) },
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                            ),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${formatDuration(posSec)} / ${formatDuration(totalSec)}",
+                                style = MaterialTheme.typography.labelMedium.merge(MonoTextStyle),
+                                color = Color.White.copy(alpha = 0.9f),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                IconButton(onClick = { onSkipSec(-10) }) {
+                                    Icon(Icons.Outlined.Replay10, contentDescription = "Back 10s", tint = Color.White)
+                                }
+                                Surface(
+                                    onClick = onPlayOrToggle,
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(46.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isThisPlaying && playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (isThisPlaying && playbackState.isPlaying) "Pause" else "Play",
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { onSkipSec(10) }) {
+                                    Icon(Icons.Outlined.Forward10, contentDescription = "Forward 10s", tint = Color.White)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    val idx = speedOptions.indexOfFirst { kotlin.math.abs(it - playbackState.speed) < 0.01f }
+                                    val next = speedOptions[(if (idx < 0) 2 else idx + 1) % speedOptions.size]
+                                    onSelectSpeed(next)
+                                },
+                            ) {
+                                Text(
+                                    text = "${playbackState.speed}x",
+                                    style = MaterialTheme.typography.labelMedium.merge(MonoTextStyle),
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

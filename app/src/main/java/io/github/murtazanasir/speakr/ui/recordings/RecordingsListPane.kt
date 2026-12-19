@@ -46,7 +46,6 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Group
@@ -59,7 +58,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.Summarize
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Badge
@@ -1077,6 +1076,14 @@ private fun RecordingRowCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (item.showsVideoMark) {
+                            Icon(
+                                imageVector = Icons.Outlined.Videocam,
+                                contentDescription = "Video recording",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                         if (item.isShared && !item.ownerName.isNullOrBlank()) {
                             Text(
                                 text = "· ${item.ownerName}",
@@ -1163,74 +1170,69 @@ private fun RecordingRowCard(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                recordingStatusPill(item.status)?.let { (label, tone) ->
-                    StatusPill(text = label, tone = tone)
-                }
-                if (item.isArchived) {
-                    StatusPill(text = "Archived", tone = StatusTone.NEUTRAL, icon = Icons.Outlined.Archive)
-                }
-                if (item.audioDeleted) {
-                    StatusPill(text = "Audio deleted", tone = StatusTone.NEUTRAL, icon = Icons.AutoMirrored.Outlined.VolumeOff)
-                }
-                if (!item.folderName.isNullOrBlank()) {
-                    val fColor = SpeakrColors.parseHex(item.folderColor, SpeakrColors.FOLDER_FALLBACK)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(fColor))
-                        Text(
-                            text = item.folderName,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            val hasMetaChips = recordingStatusPill(item.status) != null ||
+                item.isArchived ||
+                item.audioDeleted ||
+                !item.folderName.isNullOrBlank() ||
+                item.tags.isNotEmpty() ||
+                item.attachmentCount > 0
+            if (hasMetaChips) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    recordingStatusPill(item.status)?.let { (label, tone) ->
+                        StatusPill(text = label, tone = tone)
                     }
-                }
-                item.tags.take(3).forEach { tag ->
-                    TagPill(name = tag.name, hexColor = tag.color)
-                }
-                if (item.tags.size > 3) {
-                    StatusPill(text = "+${item.tags.size - 3}", tone = StatusTone.NEUTRAL)
-                }
-                Spacer(Modifier.weight(1f, fill = false))
-                if (item.hasSummary) {
-                    Icon(
-                        Icons.Outlined.Summarize,
-                        contentDescription = "Has summary",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                if (item.hasTranscription) {
-                    Icon(
-                        Icons.Outlined.Description,
-                        contentDescription = "Has transcript",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                if (item.attachmentCount > 0) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Outlined.AttachFile,
-                            contentDescription = "Attachments",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "${item.attachmentCount}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    if (item.isArchived) {
+                        StatusPill(text = "Archived", tone = StatusTone.NEUTRAL, icon = Icons.Outlined.Archive)
+                    }
+                    if (item.audioDeleted) {
+                        StatusPill(text = "Audio deleted", tone = StatusTone.NEUTRAL, icon = Icons.AutoMirrored.Outlined.VolumeOff)
+                    }
+                    if (!item.folderName.isNullOrBlank()) {
+                        val fColor = SpeakrColors.parseHex(item.folderColor, SpeakrColors.FOLDER_FALLBACK)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(fColor))
+                            Text(
+                                text = item.folderName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    item.tags.take(3).forEach { tag ->
+                        TagPill(name = tag.name, hexColor = tag.color)
+                    }
+                    if (item.tags.size > 3) {
+                        StatusPill(text = "+${item.tags.size - 3}", tone = StatusTone.NEUTRAL)
+                    }
+                    if (item.attachmentCount > 0) {
+                        Spacer(Modifier.weight(1f, fill = false))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.AttachFile,
+                                contentDescription = "Attachments",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "${item.attachmentCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

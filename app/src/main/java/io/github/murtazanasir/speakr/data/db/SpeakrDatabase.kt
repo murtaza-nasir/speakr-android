@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingOpEntity::class,
         LocalUploadEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class SpeakrDatabase : RoomDatabase() {
@@ -51,9 +51,16 @@ abstract class SpeakrDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recordings ADD COLUMN mimeType TEXT")
+                db.execSQL("ALTER TABLE recordings ADD COLUMN originalFilename TEXT")
+            }
+        }
+
         fun build(context: Context): SpeakrDatabase =
             Room.databaseBuilder(context, SpeakrDatabase::class.java, "speakr.db")
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
     }
