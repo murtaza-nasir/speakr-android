@@ -2,6 +2,10 @@ package io.github.murtazanasir.speakr
 
 import io.github.murtazanasir.speakr.data.api.ApiException
 import io.github.murtazanasir.speakr.data.api.SpeakrApi
+import io.github.murtazanasir.speakr.data.api.TokenInfoDto
+import io.github.murtazanasir.speakr.data.api.TokenLimits
+import io.github.murtazanasir.speakr.data.api.tokenLimits
+import io.github.murtazanasir.speakr.ui.settings.DEFAULT_WEBHOOK_EVENTS
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -12,6 +16,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.time.Instant
 
 class SpeakrApiTest {
     private lateinit var server: MockWebServer
@@ -195,5 +200,86 @@ class SpeakrApiTest {
         val templates = api.listTemplates("summary")
         assertEquals(1, templates.size)
         assertEquals("Summarize decisions", templates[0].resolvedContent)
+    }
+
+    private val rejected = mutableListOf<String>()
+
+    private fun apiWith(token: String?): SpeakrApi {
+        val base = server.url("").toString().trimEnd('/')
+        return SpeakrApi(baseUrlProvider = { base }, tokenProvider = { token }, onTokenRejected = { rejected += it })
+    }
+
+    private val unauthorized = """{"error":"Authentication required","code":"authentication_required"}"""
+
+    @Test
+    fun aTokenThatTheServerRefusesIsReported() = runTest {
+        val file = File.createTempFile("clip", ".mp3").apply { writeText("x") }
+        val requests: List<suspend (SpeakrApi) -> Unit> = listOf(
+            { it.getCurrentUser() },
+            { it.uploadRecording(file = file, mimeType = "audio/mpeg") },
+            { it.uploadAttachment(1, file, "audio/mpeg") },
+        )
+        for (request in requests) {
+            rejected.clear()
+            server.enqueue(MockResponse().setResponseCode(401).setBody(unauthorized))
+            assertTrue(runCatching { request(apiWith("spk_old")) }.exceptionOrNull() is ApiException)
+            assertEquals(listOf("spk_old"), rejected)
+        }
+    }
+
+    @Test
+    fun otherRefusalsDoNotEndTheSignIn() = runTest {
+        val answers = listOf(
+            401 to "<html>proxy login</html>",
+            401 to """{"error":"Wrong password","code":"invalid_credentials"}""",
+            403 to """{"error":"Missing scope","code":"insufficient_scope"}""",
+            500 to unauthorized,
+        )
+        for ((status, body) in answers) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+            assertTrue(runCatching { apiWith("spk_old").getCurrentUser() }.isFailure)
+        }
+        server.enqueue(MockResponse().setResponseCode(401).setBody(unauthorized))
+        assertTrue(runCatching { apiWith(null).getCurrentUser() }.isFailure)
+        assertEquals(emptyList<String>(), rejected)
+    }
+
+    @Test
+    fun mergeSpeakers_sendsTheFieldNamesOfTheServer() = runTest {
+        server.enqueue(MockResponse().setBody("""{"success":true}"""))
+        api.mergeSpeakers(sourceId = 7, targetId = 5)
+        val req = server.takeRequest()
+        assertEquals("/api/v1/speakers/merge", req.path)
+        assertEquals("""{"target_id":5,"source_ids":[7]}""", req.body.readUtf8())
+    }
+
+    @Test
+    fun createWebhook_sendsKnownEventsAndTheHttpOption() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":1,"name":"n"}"""))
+        api.createWebhook("n", "http://hooks.example.com/x", DEFAULT_WEBHOOK_EVENTS, allowHttp = true)
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body, body.contains(""""events":["recording.transcription.completed","recording.summary.completed"]"""))
+        assertTrue(body, body.contains(""""allow_http":true"""))
+    }
+
+    @Test
+    fun createTokenLikeCurrent_asksForTheScopesOfTheSignIn() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":1,"scopes":["read","voice","account"],"expires_at":null}"""))
+        server.enqueue(MockResponse().setBody("""{"token":"spk_new","id":2}"""))
+        api.createTokenLikeCurrent("Script")
+        assertEquals("/api/v1/tokens/current", server.takeRequest().path)
+        assertEquals("""{"name":"Script","expires_in_days":0,"scopes":["read","account"]}""", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
+    fun tokenLimits_followTheCurrentToken() {
+        val now = Instant.parse("2026-12-21T12:00:00Z")
+        assertEquals(TokenLimits(null, 0), tokenLimits(TokenInfoDto(scopes = listOf("full")), now))
+        assertEquals(
+            TokenLimits(listOf("read"), 9),
+            tokenLimits(TokenInfoDto(scopes = listOf("read"), expiresAt = "2026-12-31T12:00:00.123456"), now),
+        )
+        assertTrue(runCatching { tokenLimits(TokenInfoDto(expiresAt = "2026-12-22T11:00:00"), now) }.isFailure)
+        assertTrue(runCatching { tokenLimits(TokenInfoDto(scopes = listOf("voice")), now) }.isFailure)
     }
 }

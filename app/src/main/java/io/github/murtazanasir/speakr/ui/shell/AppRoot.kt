@@ -110,6 +110,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+internal const val SIGN_IN_ENDED_MESSAGE =
+    "Your sign-in is no longer valid. Sign in again. Recordings that are waiting for upload are kept."
+
 @Composable
 fun AppRoot(
     graph: AppGraph,
@@ -148,12 +151,22 @@ fun AppRoot(
         }
     }
 
-    if (!session.isSignedIn) {
+    val recorderState by RecordingService.state.collectAsState()
+    var pendingRecordedClip by remember { mutableStateOf<PendingRecordedClip?>(null) }
+
+    LaunchedEffect(session.needsNewSignIn) {
+        if (session.needsNewSignIn) probeResult = graph.authManager.probeServer(session.serverUrl)
+    }
+
+    // A recording in progress or in review stays on the screen until it is saved or discarded.
+    val hasOpenRecording = recorderState.isRecording || recorderState.completedFile != null || pendingRecordedClip != null
+    if (!session.isSignedIn && !(session.needsNewSignIn && hasOpenRecording)) {
         OnboardingScreen(
-            initialServer = BuildConfig.DEFAULT_SERVER,
+            initialServer = session.serverUrl.ifBlank { BuildConfig.DEFAULT_SERVER },
+            initialUsername = session.username,
             probeResult = probeResult,
             isBusy = authBusy,
-            errorMessage = authError,
+            errorMessage = authError ?: if (session.needsNewSignIn) SIGN_IN_ENDED_MESSAGE else null,
             onProbeServer = { url ->
                 scope.launch {
                     authBusy = true
@@ -212,7 +225,6 @@ fun AppRoot(
     val capabilities by graph.repository.capabilities.collectAsState()
     val isSyncing by graph.repository.isSyncing.collectAsState()
     val playbackState by graph.audioPlayer.state.collectAsState()
-    val recorderState by RecordingService.state.collectAsState()
 
     var selectedTab by rememberSaveable { mutableStateOf(SpeakrTab.RECORDINGS) }
     var selectedRecordingId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -231,7 +243,6 @@ fun AppRoot(
     var captureFolderId by rememberSaveable { mutableStateOf<Long?>(prefs.defaultFolderId) }
     var captureTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var captureOptions by remember { mutableStateOf(CaptureOptions()) }
-    var pendingRecordedClip by remember { mutableStateOf<PendingRecordedClip?>(null) }
     var isUploadingClip by remember { mutableStateOf(false) }
     var lastUploadedBanner by remember { mutableStateOf<LastUploadedBanner?>(null) }
     var pendingVideoImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -305,7 +316,12 @@ fun AppRoot(
 
     // Initial sync on sign-in
     LaunchedEffect(session.serverUrl, session.token) {
+        if (!session.isSignedIn) {
+            snackbar.showSnackbar("Your sign-in has ended. Save or discard this recording, then sign in again.", duration = SnackbarDuration.Long)
+            return@LaunchedEffect
+        }
         runCatching { graph.repository.syncAll() }
+        if (graph.repository.hasQueuedUploads()) SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
         runCatching { notifications = graph.api.listNotifications() }
         refreshSettingsServerData()
     }
@@ -1594,7 +1610,7 @@ fun AppRoot(
                             onCreateToken = { name ->
                                 scope.launch {
                                     runCatching {
-                                        val res = graph.api.createToken(name)
+                                        val res = graph.api.createTokenLikeCurrent(name)
                                         lastCreatedToken = res.token
                                         tokens = graph.api.listTokens()
                                         snackbar.showSnackbar("Token created — copy it now")
@@ -1610,10 +1626,10 @@ fun AppRoot(
                                     }.onFailure { snackbar.showSnackbar(it.message ?: "Revoke failed") }
                                 }
                             },
-                            onCreateWebhook = { name, url, events ->
+                            onCreateWebhook = { name, url, events, allowHttp ->
                                 scope.launch {
                                     runCatching {
-                                        graph.api.createWebhook(name, url, events)
+                                        graph.api.createWebhook(name, url, events, allowHttp = allowHttp)
                                         webhooks = graph.api.listWebhooks()
                                         snackbar.showSnackbar("Webhook created")
                                     }.onFailure { snackbar.showSnackbar(it.message ?: "Failed") }

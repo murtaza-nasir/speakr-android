@@ -85,9 +85,10 @@ fun OnboardingScreen(
     onSignInWithToken: (serverUrl: String, token: String) -> Unit,
     onSignInWithPassword: (serverUrl: String, username: String, password: String) -> Unit,
     onSignInWithSso: (serverUrl: String, config: NativeAuthConfigDto) -> Unit,
+    initialUsername: String = "",
 ) {
     var serverUrl by rememberSaveable { mutableStateOf(initialServer) }
-    var username by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf(initialUsername) }
     var password by rememberSaveable { mutableStateOf("") }
     var apiToken by rememberSaveable { mutableStateOf("") }
     var showTokenForm by rememberSaveable { mutableStateOf(false) }

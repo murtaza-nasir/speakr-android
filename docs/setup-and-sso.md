@@ -23,6 +23,8 @@ Speakr for Android supports two OIDC modes automatically based on your server co
 
 When password sign-in is enabled on your Speakr server, enter your username (or email) and password. The server issues a scoped personal API token for the device, so your password is not stored on the phone.
 
+On a server with LDAP sign-in, enter the login and password of your directory account.
+
 ### Personal API token
 
 You can also sign in directly with an API token generated in Speakr under **Account > API Tokens**. Grant the scopes matching the features you plan to use:
@@ -36,6 +38,10 @@ You can also sign in directly with an API token generated in Speakr under **Acco
 | `delete` | Deleting recordings, audio-only cleanup, deleting attachments or events |
 | `share` | Creating and managing public and internal shares |
 | `account` | Viewing usage budgets, webhooks, API tokens, and account settings |
+
+### Signing in again
+
+The sign-in page opens again when the server no longer accepts the token of the app, for example after the token was revoked or after the account was linked to an LDAP directory. Recordings and edits that are waiting for upload are kept and are sent after you sign in with the same account.
 
 ## 3. Background recording and battery optimization
 

@@ -26,6 +26,9 @@ class AuthManager(
     private val sessionStore: SessionStore,
     private val apiFactory: (baseUrl: String, token: String?) -> SpeakrApi,
 ) {
+    /** Called before the sign-in of another account while data of the previous one is on the device. */
+    var onAccountChanged: suspend () -> Unit = {}
+
     suspend fun probeServer(rawUrl: String): ServerProbeResult {
         val url = SpeakrApi.normalizeServerUrl(rawUrl)
         if (url.isBlank()) {
@@ -67,6 +70,10 @@ class AuthManager(
             email = user.email.orEmpty(),
             isAdmin = user.isAdmin,
         )
+        val previous = sessionStore.session.value
+        if (previous.username.isNotBlank() && !previous.isSameAccount(url, user.username, user.email)) {
+            onAccountChanged()
+        }
         sessionStore.save(stored)
         return SignInResult(stored, user, caps)
     }

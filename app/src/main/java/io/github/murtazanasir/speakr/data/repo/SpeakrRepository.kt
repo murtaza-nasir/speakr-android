@@ -459,6 +459,7 @@ class SpeakrRepository(
     suspend fun uploadPendingLocalRecordings(): List<RecordingEntity> = uploadMutex.withLock {
         val uploaded = mutableListOf<RecordingEntity>()
         for (item in db.localUploadDao().getPending()) {
+            if (!sessionStore.session.value.isSignedIn) break
             uploadSingleEntity(item).onSuccess { uploaded.add(it) }
         }
         uploaded
@@ -496,7 +497,7 @@ class SpeakrRepository(
             runCatching { file.delete() }
             Result.success(entity)
         } catch (e: ApiException) {
-            val nextStatus = if (e.statusCode in 400..499 && e.statusCode != 429 && e.statusCode != 408) "FAILED" else "QUEUED"
+            val nextStatus = if (isPermanentRejection(e.statusCode)) "FAILED" else "QUEUED"
             db.localUploadDao().updateStatus(item.idempotencyKey, nextStatus, e.message ?: "Upload failed")
             Result.failure(e)
         } catch (e: Exception) {
@@ -505,6 +506,8 @@ class SpeakrRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun hasQueuedUploads(): Boolean = db.localUploadDao().getPending().any { it.status == "QUEUED" }
 
     suspend fun removeLocalUpload(idempotencyKey: String) {
         val existing = db.localUploadDao().getPending().firstOrNull { it.idempotencyKey == idempotencyKey }
@@ -552,7 +555,7 @@ class SpeakrRepository(
                 db.pendingOpDao().delete(op.opId)
                 drained++
             } catch (e: ApiException) {
-                if (e.statusCode in 400..499 && e.statusCode != 429 && e.statusCode != 408) {
+                if (isPermanentRejection(e.statusCode)) {
                     // Permanent 4xx rejection: drop operation so queue does not stall forever.
                     db.pendingOpDao().delete(op.opId)
                 } else {
@@ -575,7 +578,7 @@ class SpeakrRepository(
         try {
             remoteAction(key)
         } catch (e: ApiException) {
-            if (e.statusCode == 429 || e.statusCode >= 500 || e.statusCode == 408) {
+            if (!isPermanentRejection(e.statusCode)) {
                 db.pendingOpDao().insert(
                     PendingOpEntity(
                         idempotencyKey = key,
@@ -748,6 +751,13 @@ class SpeakrRepository(
  * the PATCH response (`createdAt`, `audioDuration`, `tagsJson`, `folderName`, etc.) stay intact
  * and the row never jumps or loses metadata after a toggle.
  */
+/**
+ * Whether sending the same request again cannot help. A 401 is not permanent: the edit or the
+ * recording is sent after the next sign-in.
+ */
+internal fun isPermanentRejection(statusCode: Int): Boolean =
+    statusCode in 400..499 && statusCode != 401 && statusCode != 408 && statusCode != 429
+
 internal fun mergeRecordingPatch(existing: RecordingEntity, dto: RecordingDto): RecordingEntity {
     val resolvedFolderId = dto.folderId ?: dto.folder?.id
     val folderUnchanged = resolvedFolderId == existing.folderId

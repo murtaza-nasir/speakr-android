@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import io.github.murtazanasir.speakr.data.api.AccountUsageDto
@@ -73,6 +76,9 @@ import io.github.murtazanasir.speakr.ui.look.StatusTone
 import io.github.murtazanasir.speakr.ui.look.speakrLook
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+
+/** Event names of the server (WEBHOOK_EVENT_TYPES). */
+internal val DEFAULT_WEBHOOK_EVENTS = listOf("recording.transcription.completed", "recording.summary.completed")
 
 @Composable
 internal fun AiPromptsSettingsPane(
@@ -474,7 +480,7 @@ internal fun IntegrationsSettingsPane(
     sharesOverview: SharesOverviewDto?,
     onCreateToken: (name: String) -> Unit,
     onRevokeToken: (Long) -> Unit,
-    onCreateWebhook: (name: String, url: String, events: List<String>) -> Unit,
+    onCreateWebhook: (name: String, url: String, events: List<String>, allowHttp: Boolean) -> Unit,
     onToggleWebhook: (Long, Boolean) -> Unit,
     onRotateWebhookSecret: (Long) -> Unit,
     onTestWebhook: (Long) -> Unit,
@@ -742,46 +748,63 @@ internal fun IntegrationsSettingsPane(
     }
 
     if (showCreateWebhook) {
-        var name by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("https://") }
+        var draft by remember { mutableStateOf(WebhookDraft()) }
         AlertDialog(
             onDismissRequest = { showCreateWebhook = false },
             title = { Text("Add Webhook") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Webhook name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = speakrLook.fieldShape,
-                    )
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = { Text("Target URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = speakrLook.fieldShape,
-                    )
-                }
-            },
+            text = { WebhookForm(draft = draft, onChange = { draft = it }) },
             confirmButton = {
                 Button(
                     onClick = {
-                        onCreateWebhook(
-                            name.trim(),
-                            url.trim(),
-                            listOf("recording.transcribed", "recording.summarized"),
-                        )
+                        onCreateWebhook(draft.name.trim(), draft.url.trim(), DEFAULT_WEBHOOK_EVENTS, draft.isHttp && draft.allowHttp)
                         showCreateWebhook = false
                     },
-                    enabled = name.isNotBlank() && url.startsWith("http"),
+                    enabled = draft.canCreate,
                 ) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { showCreateWebhook = false }) { Text("Cancel") } },
         )
+    }
+}
+
+internal data class WebhookDraft(val name: String = "", val url: String = "https://", val allowHttp: Boolean = false) {
+    val isHttp: Boolean get() = url.trim().startsWith("http://", ignoreCase = true)
+    val canCreate: Boolean
+        get() = name.isNotBlank() && (if (isHttp) allowHttp else url.trim().startsWith("https://", ignoreCase = true) && url.trim().length > "https://".length)
+}
+
+@Composable
+internal fun WebhookForm(draft: WebhookDraft, onChange: (WebhookDraft) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = draft.name,
+            onValueChange = { onChange(draft.copy(name = it)) },
+            label = { Text("Webhook name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = speakrLook.fieldShape,
+        )
+        OutlinedTextField(
+            value = draft.url,
+            onValueChange = { onChange(draft.copy(url = it)) },
+            label = { Text("Target URL") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = speakrLook.fieldShape,
+        )
+        if (draft.isHttp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(value = draft.allowHttp, role = Role.Checkbox, onValueChange = { onChange(draft.copy(allowHttp = it)) })
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = draft.allowHttp, onCheckedChange = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Allow http:// (not encrypted)", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 }
 

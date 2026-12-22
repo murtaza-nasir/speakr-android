@@ -26,6 +26,10 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
 
 class ApiException(
@@ -36,6 +40,27 @@ class ApiException(
     val requiredScopes: List<String> = emptyList(),
 ) : IOException(message)
 
+/** Scopes (null = full access) and expiry (0 = none) for a token created with [TokenInfoDto]. */
+data class TokenLimits(val scopes: List<String>?, val expiresInDays: Int)
+
+fun tokenLimits(current: TokenInfoDto, now: Instant): TokenLimits {
+    val full = current.scopes.isEmpty() || "full" in current.scopes
+    // The server gives the voice scope in the web settings only, never to a token request.
+    val scopes = if (full) null else current.scopes - "voice"
+    if (scopes != null && scopes.isEmpty()) {
+        throw IOException("The API token of this sign-in cannot create other tokens. Create the token in the web app.")
+    }
+    val expiresAt = current.expiresAt?.takeIf { it.isNotBlank() } ?: return TokenLimits(scopes, 0)
+    // The server sends UTC without an offset. A minute is left for a difference between the clocks.
+    val expiry = runCatching { LocalDateTime.parse(expiresAt.removeSuffix("Z")).toInstant(ZoneOffset.UTC) }
+        .getOrElse { throw IOException("The expiry date of this sign-in could not be read.") }
+    val days = Duration.between(now.plusSeconds(60), expiry).toDays()
+    if (days < 1) {
+        throw IOException("The API token of this sign-in expires in less than a day. Sign in again or create the token in the web app.")
+    }
+    return TokenLimits(scopes, days.toInt())
+}
+
 /**
  * Complete REST API v1 client for Speakr (covers all 64 v0.12.5 endpoints plus
  * the Android parity extensions on /api/v1).
@@ -44,6 +69,8 @@ class SpeakrApi(
     private val baseUrlProvider: () -> String,
     private val tokenProvider: () -> String?,
     val client: OkHttpClient = defaultClient(),
+    /** Called with the token of a request that the server refused as invalid, expired or revoked. */
+    private val onTokenRejected: (token: String) -> Unit = {},
 ) {
     val json = Json {
         ignoreUnknownKeys = true
@@ -53,6 +80,7 @@ class SpeakrApi(
     }
 
     companion object {
+        const val CODE_AUTHENTICATION_REQUIRED = "authentication_required"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         fun defaultClient(cacheDir: File? = null): OkHttpClient = OkHttpClient.Builder()
@@ -98,6 +126,16 @@ class SpeakrApi(
         return if (!token.isNullOrBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
     }
 
+    /**
+     * Only the answer of Speakr itself counts: a 401 without this code can come from a proxy in
+     * front of the server and says nothing about the token.
+     */
+    private fun reportRejectedToken(statusCode: Int, code: String?, sentToken: String?) {
+        if (statusCode == 401 && code == CODE_AUTHENTICATION_REQUIRED && !sentToken.isNullOrBlank()) {
+            onTokenRejected(sentToken)
+        }
+    }
+
     private suspend fun executeRaw(
         method: String,
         path: String,
@@ -133,6 +171,7 @@ class SpeakrApi(
             if (!resp.isSuccessful) {
                 val parsed = runCatching { json.decodeFromString<ApiErrorDto>(raw) }.getOrNull()
                 val retryAfter = resp.header("Retry-After")?.toLongOrNull()
+                if (overrideToken == null) reportRejectedToken(resp.code, parsed?.code, bearer)
                 throw ApiException(
                     statusCode = resp.code,
                     code = parsed?.code,
@@ -455,13 +494,15 @@ class SpeakrApi(
         val reqBuilder = Request.Builder().url(url)
             .header("Accept", "application/json")
             .post(multipart.build())
-        tokenProvider()?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        val sentToken = tokenProvider()?.takeIf { it.isNotBlank() }
+        sentToken?.let { reqBuilder.header("Authorization", "Bearer $it") }
         idempotencyKey?.let { reqBuilder.header("Idempotency-Key", it) }
 
         client.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val parsed = runCatching { json.decodeFromString<ApiErrorDto>(raw) }.getOrNull()
+                reportRejectedToken(resp.code, parsed?.code, sentToken)
                 throw ApiException(resp.code, parsed?.code, parsed?.error ?: "Upload failed (${resp.code})")
             }
             decodeEntity(raw, "recording")
@@ -690,9 +731,8 @@ class SpeakrApi(
             .header("Cache-Control", "no-cache")
             .header("User-Agent", "SpeakrAndroid/0.1")
             .post(payload.toRequestBody(JSON_MEDIA))
-        tokenProvider()?.takeIf { it.isNotBlank() }?.let {
-            reqBuilder.header("Authorization", "Bearer $it")
-        }
+        val sentToken = tokenProvider()?.takeIf { it.isNotBlank() }
+        sentToken?.let { reqBuilder.header("Authorization", "Bearer $it") }
 
         val streamingClient = client.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -702,6 +742,7 @@ class SpeakrApi(
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
                 val parsed = runCatching { json.decodeFromString<ApiErrorDto>(errBody) }.getOrNull()
+                reportRejectedToken(resp.code, parsed?.code, sentToken)
                 throw ApiException(resp.code, parsed?.code, parsed?.error ?: "HTTP ${resp.code}")
             }
             val ct = resp.header("Content-Type").orEmpty()
@@ -1003,8 +1044,8 @@ class SpeakrApi(
 
     suspend fun mergeSpeakers(sourceId: Long, targetId: Long) {
         val payload = buildJsonObject {
-            put("source_speaker_id", sourceId)
-            put("target_speaker_id", targetId)
+            put("target_id", targetId)
+            put("source_ids", buildJsonArray { add(JsonPrimitive(sourceId)) })
         }
         executeRaw("POST", "/speakers/merge", jsonBody = payload.toString())
     }
@@ -1113,11 +1154,13 @@ class SpeakrApi(
                 .addFormDataPart("file", file.name, file.asRequestBody(mimeType.toMediaType()))
                 .build()
             val reqBuilder = Request.Builder().url(url).post(body)
-            tokenProvider()?.let { reqBuilder.header("Authorization", "Bearer $it") }
+            val sentToken = tokenProvider()?.takeIf { it.isNotBlank() }
+            sentToken?.let { reqBuilder.header("Authorization", "Bearer $it") }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val parsed = runCatching { json.decodeFromString<ApiErrorDto>(raw) }.getOrNull()
+                    reportRejectedToken(resp.code, parsed?.code, sentToken)
                     throw ApiException(resp.code, parsed?.code, parsed?.error ?: "Attachment upload failed")
                 }
                 decodeEntity(raw, "attachment")
@@ -1176,12 +1219,13 @@ class SpeakrApi(
         executeRaw("POST", "/webhooks/$webhookId/test")
     }
 
-    suspend fun createWebhook(name: String, url: String, events: List<String>, includeShared: Boolean = false): WebhookDto {
+    suspend fun createWebhook(name: String, url: String, events: List<String>, includeShared: Boolean = false, allowHttp: Boolean = false): WebhookDto {
         val payload = buildJsonObject {
             put("name", name)
             put("url", url)
             put("events", buildJsonArray { events.forEach { add(JsonPrimitive(it)) } })
             put("include_shared", includeShared)
+            put("allow_http", allowHttp)
         }
         val (_, raw) = executeRaw("POST", "/webhooks", jsonBody = payload.toString())
         return decodeEntity(raw, "webhook")
@@ -1274,6 +1318,16 @@ class SpeakrApi(
         }
         val (_, raw) = executeRaw("POST", "/tokens", jsonBody = payload.toString())
         return json.decodeFromString(raw)
+    }
+
+    /**
+     * Creates a token with the scopes and the expiry of the token of this sign-in. The server
+     * refuses a token with more access than the one that asks for it, so a full token without an
+     * expiry is requested only when this sign-in has one.
+     */
+    suspend fun createTokenLikeCurrent(name: String): TokenExchangeResponseDto {
+        val limits = tokenLimits(getCurrentToken(), Instant.now())
+        return createToken(name, expiresInDays = limits.expiresInDays, scopes = limits.scopes)
     }
 
     suspend fun revokeToken(tokenId: Long) {

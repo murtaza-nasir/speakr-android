@@ -15,6 +15,7 @@ import io.github.murtazanasir.speakr.data.repo.SpeakrRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 
 class AppGraph(application: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -34,6 +35,7 @@ class AppGraph(application: Application) {
         baseUrlProvider = { sessionStore.session.value.serverUrl },
         tokenProvider = { sessionStore.session.value.token },
         client = sharedOkHttp,
+        onTokenRejected = sessionStore::removeRejectedToken,
     )
 
     val authManager = AuthManager(
@@ -57,6 +59,16 @@ class AppGraph(application: Application) {
         scope = appScope,
     )
     val audioPlayer = AudioPlayerController(context = application, okHttp = sharedOkHttp)
+
+    init {
+        authManager.onAccountChanged = {
+            withContext(Dispatchers.Main) {
+                jobTracker.reset()
+                audioPlayer.stop()
+            }
+            repository.clearLocalCache()
+        }
+    }
 }
 
 class SpeakrApp : Application() {

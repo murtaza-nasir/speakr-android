@@ -7,6 +7,8 @@ import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 
 data class StoredSession(
     val serverUrl: String = "",
@@ -18,6 +20,13 @@ data class StoredSession(
     val changesCursor: String? = null,
 ) {
     val isSignedIn: Boolean get() = serverUrl.isNotBlank() && token.isNotBlank()
+
+    /** The server refused the token of this account. The account is kept for the next sign-in. */
+    val needsNewSignIn: Boolean get() = serverUrl.isNotBlank() && token.isBlank() && username.isNotBlank()
+
+    fun isSameAccount(serverUrl: String, username: String, email: String?): Boolean =
+        this.serverUrl == serverUrl &&
+            (this.username == username || (this.email.isNotBlank() && this.email.equals(email, ignoreCase = true)))
 }
 
 class SessionStore(context: Context) {
@@ -69,7 +78,16 @@ class SessionStore(context: Context) {
 
     fun updateCursor(cursor: String?) {
         prefs.edit().putString("changes_cursor", cursor).apply()
-        _session.value = _session.value.copy(changesCursor = cursor)
+        _session.update { it.copy(changesCursor = cursor) }
+    }
+
+    /**
+     * Removes a token that the server refused. The answer to an older request can arrive after a
+     * new sign-in, so nothing is changed unless [rejected] is still the token in use.
+     */
+    fun removeRejectedToken(rejected: String) {
+        val before = _session.getAndUpdate { if (it.token == rejected) it.copy(token = "") else it }
+        if (before.token == rejected) prefs.edit().remove("token").apply()
     }
 
     fun savePendingSso(json: String) {

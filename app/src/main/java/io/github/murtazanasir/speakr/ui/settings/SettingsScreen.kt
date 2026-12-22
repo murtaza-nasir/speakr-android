@@ -173,7 +173,7 @@ fun SettingsScreen(
     onClearFailedJobs: () -> Unit = {},
     onCreateToken: (String) -> Unit = {},
     onRevokeToken: (Long) -> Unit = {},
-    onCreateWebhook: (name: String, url: String, events: List<String>) -> Unit = { _, _, _ -> },
+    onCreateWebhook: (name: String, url: String, events: List<String>, allowHttp: Boolean) -> Unit = { _, _, _, _ -> },
     onToggleWebhook: (Long, Boolean) -> Unit = { _, _ -> },
     onRotateWebhookSecret: (Long) -> Unit = {},
     onTestWebhook: (Long) -> Unit,
