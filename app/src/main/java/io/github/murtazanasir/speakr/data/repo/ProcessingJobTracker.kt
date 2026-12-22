@@ -51,6 +51,20 @@ data class JobCompletionEvent(
     val errorMessage: String? = null,
 )
 
+/** The success of a step in between, such as the conversion of the audio, is not reported; its failure is. */
+internal fun JobCompletionEvent.isShown(): Boolean = !succeeded || jobKindLabel(jobType) != "Processing"
+
+/**
+ * A transcription without text ends as a completed job of a failed recording. It is then reported as
+ * failed; the job itself cannot be retried, so the event has no job.
+ */
+internal fun JobCompletionEvent.withRecordingStatus(status: String?): JobCompletionEvent =
+    if (succeeded && jobKindLabel(jobType) == "Transcription" && status.equals("failed", ignoreCase = true)) {
+        copy(jobId = 0, succeeded = false, errorMessage = "No text was returned. The recording may contain no speech.")
+    } else {
+        this
+    }
+
 /**
  * Pure transition diff computed between two snapshots of `/api/v1/jobs` plus any
  * optimistic markers. Extracted for deterministic unit testing.
@@ -412,7 +426,10 @@ class ProcessingJobTracker(
 
         _jobs.value = fresh
         _optimistic.value = diff.remainingOptimistic
-        diff.events.forEach { _events.tryEmit(it) }
+        diff.events.filter { it.isShown() }.forEach { event ->
+            val status = event.recordingId?.let { id -> runCatching { repository.recordingStatus(id) }.getOrNull() }
+            _events.tryEmit(event.withRecordingStatus(status))
+        }
         return stillActive
     }
 }

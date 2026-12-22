@@ -34,8 +34,8 @@ android {
         applicationId = appId
         minSdk = 29
         targetSdk = 35
-        versionCode = System.getenv("SPEAKR_VERSION_CODE")?.toIntOrNull() ?: 4
-        versionName = System.getenv("SPEAKR_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.3"
+        versionCode = System.getenv("SPEAKR_VERSION_CODE")?.toIntOrNull() ?: 5
+        versionName = System.getenv("SPEAKR_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }

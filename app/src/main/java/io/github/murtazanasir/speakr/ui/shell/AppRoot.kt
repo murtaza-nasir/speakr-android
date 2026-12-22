@@ -387,6 +387,11 @@ fun AppRoot(
 
     // Surface completion & failure feedback (with one-tap Retry on failure)
     LaunchedEffect(Unit) {
+        graph.repository.refusedEdits.collect {
+            snackbar.showSnackbar("The server refused a change made offline. The recording is shown as it is on the server.", duration = SnackbarDuration.Long)
+        }
+    }
+    LaunchedEffect(Unit) {
         graph.jobTracker.events.collect { event ->
             val kind = jobKindLabel(event.jobType)
             if (event.succeeded) {

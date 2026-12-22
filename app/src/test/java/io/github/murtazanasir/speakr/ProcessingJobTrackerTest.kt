@@ -1,5 +1,8 @@
 package io.github.murtazanasir.speakr
 
+import io.github.murtazanasir.speakr.data.repo.isShown
+import io.github.murtazanasir.speakr.data.repo.withRecordingStatus
+import io.github.murtazanasir.speakr.data.repo.JobCompletionEvent
 import io.github.murtazanasir.speakr.data.api.JobStatusDto
 import io.github.murtazanasir.speakr.data.repo.OptimisticJob
 import io.github.murtazanasir.speakr.data.repo.diffJobTransitions
@@ -127,5 +130,24 @@ class ProcessingJobTrackerTest {
         assertTrue(diff.shouldSyncAll)
         assertEquals(setOf(9L), diff.finishedRecordingIds)
         assertTrue(diff.remainingOptimistic.isEmpty())
+    }
+
+    @Test
+    fun aTranscriptionWithoutTextIsNotReportedAsReady() {
+        val event = JobCompletionEvent(13, 3, "Silence", "transcribe", succeeded = true)
+        val failed = event.withRecordingStatus("FAILED")
+        assertFalse(failed.succeeded)
+        assertEquals(0L, failed.jobId)
+        assertTrue(event.withRecordingStatus("COMPLETED").succeeded)
+        assertTrue(event.withRecordingStatus(null).succeeded)
+        assertTrue(event.copy(jobType = "convert").withRecordingStatus("FAILED").succeeded)
+    }
+
+    @Test
+    fun onlyTheFailureOfAStepInBetweenIsShown() {
+        val convert = JobCompletionEvent(12, 3, "Talk", "convert", succeeded = true)
+        assertFalse(convert.isShown())
+        assertTrue(convert.copy(succeeded = false).isShown())
+        assertTrue(convert.copy(jobType = "transcribe").isShown())
     }
 }

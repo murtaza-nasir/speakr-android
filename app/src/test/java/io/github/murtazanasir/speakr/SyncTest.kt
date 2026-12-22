@@ -9,6 +9,9 @@ import io.github.murtazanasir.speakr.data.auth.SessionStore
 import io.github.murtazanasir.speakr.data.auth.StoredSession
 import io.github.murtazanasir.speakr.data.db.SpeakrDatabase
 import io.github.murtazanasir.speakr.data.repo.SpeakrRepository
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -181,5 +184,48 @@ class SyncTest {
         assertEquals(2, repo.drainOutbox())
         assertTrue("First" in sent[0] && "Second" in sent[1])
         assertNull(db.pendingOpDao().getAll().firstOrNull())
+    }
+
+    @Test
+    fun aDeleteMadeOfflineAndRefusedLaterBringsTheRecordingBack() = runBlocking {
+        answer = { if (it.requestUrl!!.encodedPath.endsWith("/recordings/5")) ok(rec(5)) else null }
+        repo.loadRecordingDetail(5)
+        answer = { MockResponse().setResponseCode(503) }
+        repo.deleteRecording(5)
+        assertNull(db.recordingDao().getById(5))
+        answer = {
+            when {
+                it.method == "DELETE" -> MockResponse().setResponseCode(403).setBody("""{"error":"Not allowed"}""")
+                it.requestUrl!!.encodedPath.endsWith("/recordings/5") -> ok(rec(5))
+                else -> null
+            }
+        }
+        val refused = async(start = CoroutineStart.UNDISPATCHED) { repo.refusedEdits.first() }
+        repo.drainOutbox()
+        assertEquals(1, refused.await())
+        assertNotNull(db.recordingDao().getById(5))
+        assertFalse(repo.hasQueuedEdits())
+    }
+
+    @Test
+    fun anAnswerOfTheServerDoesNotReplaceNotesThatWaitToBeSent() = runBlocking {
+        answer = { if (it.requestUrl!!.encodedPath.endsWith("/recordings/5")) ok(rec(5, ""","notes":"old"""")) else null }
+        repo.loadRecordingDetail(5)
+        assertEquals("old", db.recordingDetailDao().get(5)?.notesMarkdown)
+        answer = { MockResponse().setResponseCode(503) }
+        repo.saveNotes(5, "new")
+        answer = { if (it.method == "GET" && it.requestUrl!!.encodedPath.endsWith("/recordings/5")) ok(rec(5, ""","notes":"old"""")) else null }
+        repo.loadRecordingDetail(5)
+        assertEquals("new", db.recordingDetailDao().get(5)?.notesMarkdown)
+    }
+
+    @Test
+    fun notesAreNotEditableBeforeTheRecordingWasRead() = runBlocking {
+        answer = { MockResponse().setResponseCode(503) }
+        repo.loadRecordingDetail(5)
+        assertFalse(repo.observeDetail(5).first()!!.isLoaded)
+        answer = { if (it.requestUrl!!.encodedPath.endsWith("/recordings/5")) ok(rec(5)) else null }
+        repo.loadRecordingDetail(5)
+        assertTrue(repo.observeDetail(5).first()!!.isLoaded)
     }
 }

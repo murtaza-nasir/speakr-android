@@ -28,13 +28,19 @@ import kotlinx.coroutines.withTimeoutOrNull
  * the activity stays until the recorder has started.
  */
 class QuickRecordActivity : ComponentActivity() {
+    private var asked = false
     private val askForMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else closeWith("Microphone permission is required to record")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) return
+        if (savedInstanceState != null) {
+            // Recreated: the answer to the permission question still arrives, the rest has been done
+            asked = savedInstanceState.getBoolean(KEY_ASKED)
+            if (!asked) finish()
+            return
+        }
         val app = application as SpeakrApp
         when {
             RecordingService.state.value.isRecording -> {
@@ -48,8 +54,16 @@ class QuickRecordActivity : ComponentActivity() {
             !app.graph.sessionStore.session.value.isSignedIn -> openApp()
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
                 startRecording()
-            else -> askForMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+            else -> {
+                asked = true
+                askForMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_ASKED, asked)
     }
 
     private fun startRecording() {
@@ -87,6 +101,7 @@ class QuickRecordActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_TOGGLE = "speakr.quickrecord.TOGGLE"
+        private const val KEY_ASKED = "asked"
 
         fun toggleIntent(context: Context, widgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID): Intent =
             Intent(context, QuickRecordActivity::class.java)

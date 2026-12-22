@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
@@ -847,9 +848,19 @@ fun TranscriptTabContent(
 @Composable
 fun NotesTabContent(
     notes: String,
+    isLoaded: Boolean = true,
     playbackSec: () -> Double? = { null },
     onSaveNotes: (String) -> Unit,
 ) {
+    if (!isLoaded) {
+        // Text typed here would replace notes that have not been read from the server yet
+        EmptyStateView(
+            icon = Icons.Outlined.CloudOff,
+            title = "Notes not loaded yet",
+            subtitle = "Notes can be read and edited after they have been loaded from the server.",
+        )
+        return
+    }
     var draft by remember { mutableStateOf(notes) }
     var dirty by remember { mutableStateOf(false) }
     // Notes are saved when the tab or the recording is left

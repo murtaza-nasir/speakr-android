@@ -113,6 +113,7 @@ class AudioPlayerController(
             )
         }
         mp.start()
+        runCatching { mp.playbackParams = PlaybackParams().setSpeed(_state.value.speed) }
         return true
     }
 
@@ -360,8 +361,6 @@ class AudioPlayerController(
         if (currentSurface != null && surfaceOwnerRecordingId == _state.value.recordingId) {
             runCatching { mp.setSurface(currentSurface) }
         }
-        val spd = _state.value.speed
-        runCatching { mp.playbackParams = PlaybackParams().setSpeed(spd) }
         val dur = mp.duration.coerceAtLeast(0)
         val vw = runCatching { mp.videoWidth }.getOrDefault(0)
         val vh = runCatching { mp.videoHeight }.getOrDefault(0)

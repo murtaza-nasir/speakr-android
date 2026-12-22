@@ -29,7 +29,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -95,6 +97,8 @@ data class RecordingDetail(
     val peaks: List<Float>,
     val events: List<CalendarEventDto>,
     val attachments: List<AttachmentDto>,
+    /** Whether the recording itself was read from the server at least once, its notes included. */
+    val isLoaded: Boolean = true,
 )
 
 @Serializable
@@ -125,6 +129,11 @@ class SpeakrRepository(
 
     /** Called when an edit could not be sent and waits in the outbox. */
     var onEditQueued: () -> Unit = {}
+
+    private val _refusedEdits = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+
+    /** Number of recordings of which an edit made offline was refused by the server. */
+    val refusedEdits: SharedFlow<Int> = _refusedEdits
 
     private val _capabilities = MutableStateFlow(CapabilitiesDto())
     val capabilities: StateFlow<CapabilitiesDto> = _capabilities.asStateFlow()
@@ -242,6 +251,7 @@ class SpeakrRepository(
     /** Loads a recording from the server; a part that cannot be loaded keeps its saved value. */
     suspend fun loadRecordingDetail(recordingId: Long) = withContext(Dispatchers.Default) {
         val existing = db.recordingDetailDao().get(recordingId)
+        val waitingBefore = waitingEdits(recordingId)
         coroutineScope {
             val recJob = async { runCatching { api.getRecording(recordingId) }.getOrNull() }
             val transcriptJob = async { runCatching { api.getTranscript(recordingId) }.getOrNull() }
@@ -249,7 +259,10 @@ class SpeakrRepository(
             val attachmentsJob = async { runCatching { api.listAttachments(recordingId) }.getOrNull() }
 
             val rec = recJob.await()
-            if (rec != null) {
+            // An edit that has not been sent, or was sent meanwhile, is newer than this answer
+            val waiting = waitingBefore + waitingEdits(recordingId)
+            val local = db.recordingDetailDao().get(recordingId)
+            if (rec != null && waiting.none { it != "UPDATE_NOTES" && it != "UPDATE_SUMMARY" }) {
                 val row = db.recordingDao().getById(recordingId)
                 db.recordingDao().upsert(if (row != null) mergeRecordingDetail(row, rec.toEntity()) else rec.toEntity())
             }
@@ -262,8 +275,8 @@ class SpeakrRepository(
                 recordingId = recordingId,
                 transcriptJson = transcriptJob.await()?.let { json.encodeToString(it) } ?: existing?.transcriptJson,
                 translatedTranscriptJson = translated?.let { json.encodeToString(it) } ?: existing?.translatedTranscriptJson,
-                summaryMarkdown = if (rec != null) rec.summary.orEmpty() else existing?.summaryMarkdown.orEmpty(),
-                notesMarkdown = if (rec != null) rec.notes.orEmpty() else existing?.notesMarkdown.orEmpty(),
+                summaryMarkdown = if (rec != null && "UPDATE_SUMMARY" !in waiting) rec.summary.orEmpty() else local?.summaryMarkdown.orEmpty(),
+                notesMarkdown = if (rec != null && "UPDATE_NOTES" !in waiting) rec.notes.orEmpty() else local?.notesMarkdown.orEmpty(),
                 peaksJson = peaksJob.await()?.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) } ?: existing?.peaksJson,
                 eventsJson = rec?.let { json.encodeToString(it.events) } ?: existing?.eventsJson,
                 attachmentsJson = attachmentsJob.await()?.let { json.encodeToString(it) } ?: existing?.attachmentsJson,
@@ -272,6 +285,9 @@ class SpeakrRepository(
             if (entity != existing?.copy(syncedAtEpochMs = entity.syncedAtEpochMs)) db.recordingDetailDao().upsert(entity)
         }
     }
+
+    private suspend fun waitingEdits(recordingId: Long): Set<String> =
+        db.pendingOpDao().getAll().filter { it.recordingId == recordingId }.map { it.opType }.toSet()
 
     // ---- Optimistic Mutations + Offline Outbox ---------------------------------------------
 
@@ -404,6 +420,9 @@ class SpeakrRepository(
             api.setRecordingTags(recordingId, tagIds)
         }
     }
+
+    /** The status of the recording as it was read last. */
+    suspend fun recordingStatus(recordingId: Long): String? = db.recordingDao().getById(recordingId)?.status
 
     suspend fun deleteRecording(recordingId: Long) {
         val row = db.recordingDao().getById(recordingId)
@@ -548,6 +567,7 @@ class SpeakrRepository(
         var drained = 0
         // After a failed edit the later ones of the same recording wait, or the older text would be sent last
         val blocked = mutableSetOf<Long>()
+        val refused = mutableSetOf<Long>()
         for (op in db.pendingOpDao().getAll()) {
             if (op.recordingId in blocked) continue
             try {
@@ -586,6 +606,7 @@ class SpeakrRepository(
                 if (isPermanentRejection(e.statusCode)) {
                     // Permanent 4xx rejection: drop operation so queue does not stall forever.
                     db.pendingOpDao().delete(op.opId)
+                    refused += op.recordingId
                 } else {
                     db.pendingOpDao().recordFailure(op.opId, e.message)
                     blocked += op.recordingId
@@ -597,6 +618,9 @@ class SpeakrRepository(
                 blocked += op.recordingId
             }
         }
+        // The recording is shown again as it is on the server
+        for (id in refused) loadRecordingDetail(id)
+        if (refused.isNotEmpty()) _refusedEdits.tryEmit(refused.size)
         return drained
     }
 
@@ -736,6 +760,7 @@ class SpeakrRepository(
         peaks = peaksJson?.let { runCatching { json.decodeFromString<List<Float>>(it) }.getOrDefault(emptyList()) } ?: emptyList(),
         events = eventsJson?.let { runCatching { json.decodeFromString<List<CalendarEventDto>>(it) }.getOrDefault(emptyList()) } ?: emptyList(),
         attachments = attachmentsJson?.let { runCatching { json.decodeFromString<List<AttachmentDto>>(it) }.getOrDefault(emptyList()) } ?: emptyList(),
+        isLoaded = eventsJson != null,
     )
 
     private fun FolderDto.toEntity() = FolderEntity(

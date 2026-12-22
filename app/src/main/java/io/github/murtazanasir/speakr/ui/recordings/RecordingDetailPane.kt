@@ -1469,6 +1469,7 @@ private fun DetailTabBody(
             val playbackSec = { if (isThisPlaying) (positionMs?.value ?: fallbackPlaybackMs) / 1000.0 else null }
             NotesTabContent(
                 notes = detail?.notesMarkdown.orEmpty(),
+                isLoaded = detail?.isLoaded == true,
                 playbackSec = playbackSec,
                 onSaveNotes = onSaveNotes,
             )

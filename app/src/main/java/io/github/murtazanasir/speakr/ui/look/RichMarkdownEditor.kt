@@ -72,6 +72,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
+ * The texts the editor has given to its caller. The caller hands each one back a moment later, when
+ * more may have been typed; such a text is not a change from outside and must not replace the newer one.
+ */
+internal class OwnTexts {
+    private val waiting = ArrayDeque<String>()
+
+    fun sent(text: String) {
+        waiting.addLast(text)
+        if (waiting.size > 200) waiting.removeFirst()
+    }
+
+    /** True when [text] was sent from here. Those sent before it are not expected any more. */
+    fun comesBack(text: String): Boolean {
+        val index = waiting.indexOf(text)
+        repeat(index + 1) { waiting.removeFirst() }
+        return index >= 0
+    }
+}
+
+/**
  * Rich Markdown editor with live inline visual styling (headings, bold, italic, code, lists,
  * checklists, blockquotes, timestamps), formatting toolbar, smart list Enter continuation,
  * undo/redo history, and instant rendered Markdown preview — always producing clean, standard
@@ -97,8 +117,9 @@ fun RichMarkdownEditor(
     val redoStack = remember { mutableStateListOf<String>() }
 
     // Keep internal TextFieldValue synchronized when external value resets (e.g. after save/clear)
+    val ownTexts = remember { OwnTexts() }
     LaunchedEffect(value) {
-        if (value != tfv.text) {
+        if (!ownTexts.comesBack(value) && value != tfv.text) {
             val nextCursor = if (value.isEmpty()) 0 else tfv.selection.start.coerceIn(0, value.length)
             tfv = TextFieldValue(value, TextRange(nextCursor))
         }
@@ -110,8 +131,10 @@ fun RichMarkdownEditor(
             if (undoStack.size > 50) undoStack.removeAt(0)
             redoStack.clear()
         }
+        val changed = next.text != tfv.text
         tfv = next
-        if (next.text != value) {
+        if (changed) {
+            ownTexts.sent(next.text)
             onValueChange(next.text)
         }
     }

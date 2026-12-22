@@ -10,14 +10,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.WindowInfoTracker
+import io.github.murtazanasir.speakr.AppGraph
 import io.github.murtazanasir.speakr.SpeakrApp
+import io.github.murtazanasir.speakr.data.prefs.UserPrefs
 import io.github.murtazanasir.speakr.ui.look.SpeakrTheme
 import io.github.murtazanasir.speakr.ui.shell.AdaptiveLayoutState
 import io.github.murtazanasir.speakr.ui.shell.AppRoot
@@ -25,6 +26,7 @@ import io.github.murtazanasir.speakr.ui.shell.FoldingPosture
 import io.github.murtazanasir.speakr.ui.shell.LocalAdaptiveLayout
 import io.github.murtazanasir.speakr.ui.shell.toFoldingPosture
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 data class IncomingLaunch(
@@ -58,10 +60,16 @@ class MainActivity : ComponentActivity() {
         // Keep the splash screen until the chosen theme is known
         var ready = false
         splash.setKeepOnScreenCondition { !ready }
+        lifecycleScope.launch {
+            val saved = graph.prefs.prefs.first()
+            ready = true
+            showApp(graph, saved)
+        }
+    }
+
+    private fun showApp(graph: AppGraph, saved: UserPrefs) {
         setContent {
-            val loadedPrefs by graph.prefs.prefs.collectAsState(initial = null)
-            val prefs = loadedPrefs ?: return@setContent
-            SideEffect { ready = true }
+            val prefs by graph.prefs.prefs.collectAsState(initial = saved)
             val posture by foldingPosture.collectAsState()
             val launch by incomingLaunch.collectAsState()
 
