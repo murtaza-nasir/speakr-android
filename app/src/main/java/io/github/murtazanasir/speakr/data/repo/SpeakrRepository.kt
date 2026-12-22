@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -458,6 +459,8 @@ class SpeakrRepository(
 
     suspend fun uploadPendingLocalRecordings(): List<RecordingEntity> = uploadMutex.withLock {
         val uploaded = mutableListOf<RecordingEntity>()
+        // Uploads run one at a time under this lock, so none is running now
+        db.localUploadDao().requeueInterrupted()
         for (item in db.localUploadDao().getPending()) {
             if (!sessionStore.session.value.isSignedIn) break
             uploadSingleEntity(item).onSuccess { uploaded.add(it) }
@@ -507,7 +510,7 @@ class SpeakrRepository(
         }
     }
 
-    suspend fun hasQueuedUploads(): Boolean = db.localUploadDao().getPending().any { it.status == "QUEUED" }
+    suspend fun hasQueuedUploads(): Boolean = db.localUploadDao().observeAll().first().any { it.status == "QUEUED" || it.status == "UPLOADING" }
 
     suspend fun removeLocalUpload(idempotencyKey: String) {
         val existing = db.localUploadDao().getPending().firstOrNull { it.idempotencyKey == idempotencyKey }

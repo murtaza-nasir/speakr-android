@@ -2,13 +2,11 @@ package io.github.murtazanasir.speakr.data.share
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import io.github.murtazanasir.speakr.data.recorder.RecordingService
-import io.github.murtazanasir.speakr.ui.MainActivity
+import io.github.murtazanasir.speakr.ui.capture.QuickRecordActivity
 
 class QuickRecordTileService : TileService() {
     override fun onStartListening() {
@@ -24,11 +22,7 @@ class QuickRecordTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
-        val intent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            data = Uri.parse("speakr://record")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
+        val intent = QuickRecordActivity.toggleIntent(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pi = PendingIntent.getActivity(
                 this,

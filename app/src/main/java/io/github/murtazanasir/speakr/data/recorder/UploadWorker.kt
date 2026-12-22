@@ -23,7 +23,8 @@ class SyncAndUploadWorker(
         return try {
             repo.drainOutbox()
             repo.uploadPendingLocalRecordings()
-            Result.success()
+            // An upload that did not reach the server is still queued and is tried again later
+            if (app.graph.sessionStore.session.value.isSignedIn && repo.hasQueuedUploads()) Result.retry() else Result.success()
         } catch (e: Exception) {
             Result.retry()
         }

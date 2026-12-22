@@ -147,6 +147,10 @@ interface LocalUploadDao {
     @Query("UPDATE local_uploads SET status = :status, errorMessage = :err, remoteRecordingId = :remoteId WHERE idempotencyKey = :key")
     suspend fun updateStatus(key: String, status: String, err: String? = null, remoteId: Long? = null)
 
+    /** Uploads cut off by the end of the process. */
+    @Query("UPDATE local_uploads SET status = 'QUEUED' WHERE status = 'UPLOADING'")
+    suspend fun requeueInterrupted()
+
     @Query("DELETE FROM local_uploads WHERE idempotencyKey = :key")
     suspend fun delete(key: String)
 

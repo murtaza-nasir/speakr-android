@@ -8,6 +8,10 @@ import io.github.murtazanasir.speakr.data.auth.AuthManager
 import io.github.murtazanasir.speakr.data.auth.SessionStore
 import io.github.murtazanasir.speakr.data.db.SpeakrDatabase
 import io.github.murtazanasir.speakr.data.prefs.AppPrefs
+import io.github.murtazanasir.speakr.data.recorder.PendingClip
+import io.github.murtazanasir.speakr.data.recorder.PendingClips
+import io.github.murtazanasir.speakr.data.recorder.SyncAndUploadWorker
+import io.github.murtazanasir.speakr.data.widget.RecordWidget
 import io.github.murtazanasir.speakr.data.repo.AudioPlayerController
 import io.github.murtazanasir.speakr.data.repo.ProcessingJobTracker
 import io.github.murtazanasir.speakr.data.repo.SpeakrRepository
@@ -15,13 +19,18 @@ import io.github.murtazanasir.speakr.data.repo.SpeakrRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class AppGraph(application: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val sessionStore = SessionStore(application)
     val prefs = AppPrefs(application)
     val database = SpeakrDatabase.build(application)
+    val pendingClips = PendingClips(application)
+    private val app = application
 
     private val sharedOkHttp = SpeakrApi.defaultClient(application.cacheDir)
 
@@ -68,6 +77,34 @@ class AppGraph(application: Application) {
             }
             repository.clearLocalCache()
         }
+        // Left over when the process ended between the stop and the upload queue
+        pendingClips.clips.value.filter { !it.review }.forEach(::queuePresetClip)
+    }
+
+    /** Queues a recording made with a widget for upload, with the folder, tags and language of the widget. */
+    fun queuePresetClip(clip: PendingClip) {
+        val preset = clip.preset ?: return
+        appScope.launch {
+            if (repository.localUploads.first().any { it.filePath == clip.path }) {
+                pendingClips.remove(clip.path)
+                return@launch
+            }
+            // A folder or tag deleted since the widget was set up would make the server refuse the upload
+            val folders = repository.folders.first().map { it.id }
+            val tags = repository.tags.first().map { it.id }
+            repository.queueLocalUpload(
+                file = File(clip.path),
+                mimeType = "audio/mp4",
+                title = "",
+                notes = "",
+                folderId = preset.folderId?.takeIf { it in folders },
+                tagIds = preset.tagIds.filter { it in tags },
+                durationSec = clip.durationSec,
+                language = preset.language,
+            )
+            pendingClips.remove(clip.path)
+            SyncAndUploadWorker.enqueue(app, prefs.prefs.first().wifiOnlyUpload)
+        }
     }
 }
 
@@ -79,6 +116,8 @@ class SpeakrApp : Application() {
         super.onCreate()
         graph = AppGraph(this)
         createNotificationChannels()
+        // A widget can still show a recording that ended with the process
+        graph.appScope.launch(Dispatchers.Default) { runCatching { RecordWidget.updateAll(this@SpeakrApp) } }
     }
 
     private fun createNotificationChannels() {

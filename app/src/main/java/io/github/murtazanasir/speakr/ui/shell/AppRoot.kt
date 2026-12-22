@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -152,7 +153,12 @@ fun AppRoot(
     }
 
     val recorderState by RecordingService.state.collectAsState()
-    var pendingRecordedClip by remember { mutableStateOf<PendingRecordedClip?>(null) }
+    // Finished recordings are kept on disk and reviewed one after another
+    val pendingClips by graph.pendingClips.clips.collectAsState()
+    val clipInReview = pendingClips.firstOrNull { it.review }
+    val pendingRecordedClip = remember(clipInReview) {
+        clipInReview?.let { PendingRecordedClip(file = File(it.path), durationSec = it.durationSec) }
+    }
 
     LaunchedEffect(session.needsNewSignIn) {
         if (session.needsNewSignIn) probeResult = graph.authManager.probeServer(session.serverUrl)
@@ -403,12 +409,19 @@ fun AppRoot(
     // Hand off completed recording from foreground service into Review mode (non-suspending so
     // clearing completedFile never cancels an in-flight upload or state reset).
     LaunchedEffect(recorderState.completedFile) {
-        val file = recorderState.completedFile ?: return@LaunchedEffect
-        val dur = recorderState.completedDurationSec
-        pendingRecordedClip = PendingRecordedClip(file = file, durationSec = dur)
+        if (recorderState.completedFile == null) return@LaunchedEffect
         lastUploadedBanner = null
         RecordingService.clearCompleted()
     }
+    // A recording made with a widget is reviewed with the settings of that widget
+    LaunchedEffect(clipInReview?.path) {
+        val preset = clipInReview?.preset ?: return@LaunchedEffect
+        captureFolderId = preset.folderId
+        captureTagIds = preset.tagIds.toSet()
+        captureOptions = captureOptions.copy(language = preset.language)
+    }
+    val hasDraft = captureTitle.isNotBlank() || captureNotes.isNotBlank()
+    SideEffect { RecordingService.hasDraft = hasDraft }
 
     // Handle deep links & Android Share Target URIs (after sign-in)
     LaunchedEffect(incomingLaunch?.nonce) {
@@ -1150,7 +1163,7 @@ fun AppRoot(
                             },
                             onPauseRecording = { RecordingService.sendAction(ctx, RecordingService.ACTION_PAUSE) },
                             onResumeRecording = { RecordingService.sendAction(ctx, RecordingService.ACTION_RESUME) },
-                            onStopAndSave = { RecordingService.sendAction(ctx, RecordingService.ACTION_STOP) },
+                            onStopAndSave = { RecordingService.stopForReview(ctx) },
                             onCancelRecording = { RecordingService.sendAction(ctx, RecordingService.ACTION_CANCEL) },
                             onUploadPendingClip = {
                                 val clip = pendingRecordedClip ?: return@RecordScreen
@@ -1160,7 +1173,6 @@ fun AppRoot(
                                 val snapshotTagIds = captureTagIds.toList()
                                 val snapshotOptions = captureOptions
                                 // Clear notes/title & exit Review immediately; keep folder, tags, and ASR options for next recording
-                                pendingRecordedClip = null
                                 captureTitle = ""
                                 captureNotes = ""
                                 isUploadingClip = true
@@ -1181,6 +1193,7 @@ fun AppRoot(
                                         hotwords = snapshotOptions.hotwords,
                                         initialPrompt = snapshotOptions.initialPrompt,
                                     )
+                                    graph.pendingClips.remove(clip.file.absolutePath)
                                     if (canUploadImmediately(ctx, prefs.wifiOnlyUpload)) {
                                         val result = graph.repository.uploadLocalUpload(entity.idempotencyKey)
                                         isUploadingClip = false
@@ -1214,8 +1227,10 @@ fun AppRoot(
                                 }
                             },
                             onDiscardPendingClip = {
-                                pendingRecordedClip?.file?.let { f -> runCatching { f.delete() } }
-                                pendingRecordedClip = null
+                                pendingRecordedClip?.file?.let { f ->
+                                    runCatching { f.delete() }
+                                    graph.pendingClips.remove(f.absolutePath)
+                                }
                                 captureTitle = ""
                                 captureNotes = ""
                             },

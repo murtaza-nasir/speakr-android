@@ -56,8 +56,12 @@ This ensures long meetings and queued WorkManager uploads finish reliably withou
 
 ## 4. Quick capture shortcuts
 
-- **Quick Settings tile**: Swipe down the Android Quick Settings shade, tap the edit pencil, and add the **Speakr Record** tile to start a recording from anywhere.
-- **Launcher shortcut**: Long-press the Speakr app icon to jump straight into **New Recording**.
+- **Quick Settings tile**: Swipe down the Android Quick Settings shade, tap the edit pencil, and add the **Speakr Record** tile. A tap starts a recording and the next tap stops it.
+- **Launcher shortcut**: Long-press the Speakr app icon and tap **Record** to start a recording.
+- **Record widget**: Add the **Record** widget to the home screen. A tap starts a recording, the running time is shown on the widget, and the next tap stops the recording and queues the upload.
+- **Recording preset widget**: Add the **Recording preset** widget and set its name, folder, tags and language. Several of these widgets can be placed, for example one for lectures and one for meetings. With **Upload when stopped** turned off, the recording is kept in the Record tab for review.
+
+A recording with a title or notes in the Record tab is not uploaded until it has been reviewed.
 - **Android Share Target**: Share any audio or video file from another app (voice memo, messenger, file manager) directly to Speakr to queue it for upload.
 
 ## 5. Offline support
