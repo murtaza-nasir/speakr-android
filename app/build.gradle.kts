@@ -37,7 +37,6 @@ android {
         versionCode = System.getenv("SPEAKR_VERSION_CODE")?.toIntOrNull() ?: 4
         versionName = System.getenv("SPEAKR_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        manifestPlaceholders["appAuthRedirectScheme"] = appId
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -102,6 +101,11 @@ android {
         ignoreTestSources = true
     }
 
+    androidResources {
+        // The app has English texts only
+        localeFilters += "en"
+    }
+
     packaging {
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
@@ -138,30 +142,20 @@ dependencies {
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
-    implementation(libs.compose.material3.navsuite)
     implementation(libs.compose.icons.extended)
     implementation(libs.adaptive)
-    implementation(libs.adaptive.layout)
-    implementation(libs.adaptive.navigation)
     implementation(libs.window)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.process)
-    implementation(libs.navigation.compose)
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
-    implementation(libs.room.paging)
     ksp(libs.room.compiler)
-    implementation(libs.paging.runtime)
-    implementation(libs.paging.compose)
     implementation(libs.work.runtime)
     implementation(libs.datastore.prefs)
 
     implementation(libs.okhttp)
-    implementation(libs.okhttp.sse)
-    implementation(libs.appauth)
     implementation(libs.security.crypto)
     implementation(libs.browser)
     implementation(libs.splashscreen)
@@ -180,7 +174,6 @@ dependencies {
     testImplementation(libs.roborazzi.junit)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
-    testImplementation(libs.paging.testing)
     testImplementation(libs.work.testing)
 
     androidTestImplementation(platform(libs.compose.bom))

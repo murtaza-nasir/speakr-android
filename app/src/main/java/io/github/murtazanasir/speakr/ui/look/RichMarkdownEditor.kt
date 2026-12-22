@@ -490,6 +490,12 @@ fun handleSmartMarkdownEnter(
     return incoming
 }
 
+private val LIST_MARKER = Regex("""^\s*(?:-\s+\[[ xX]\]|[-*]|\d+\.)\s""")
+private val BOLD = Regex("""(\*\*)([^*\n]+)(\*\*)""")
+private val ITALIC = Regex("""(?<!\*)(\*)([^*\n]+)(\*)(?!\*)""")
+private val INLINE_CODE = Regex("""(`)([^`\n]+)(`)""")
+private val TIMESTAMP = Regex("""\[\d{1,2}:\d{2}(?::\d{2})?\]""")
+
 /**
  * Identity-offset [VisualTransformation] that styles Markdown live as you type while preserving
  * exact 1:1 cursor, selection, and IME behavior.
@@ -529,7 +535,7 @@ private class MarkdownVisualTransformation(
                         addStyle(SpanStyle(color = quoteColor, fontStyle = FontStyle.Italic), idx + 2, nl)
                     }
                     else -> {
-                        val listMarker = Regex("""^\s*(?:-\s+\[[ xX]\]|[-*]|\d+\.)\s""").find(line)
+                        val listMarker = LIST_MARKER.find(line)
                         if (listMarker != null) {
                             addStyle(
                                 SpanStyle(color = headingColor, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace),
@@ -544,25 +550,25 @@ private class MarkdownVisualTransformation(
             }
 
             // Inline bold: **text**
-            Regex("""(\*\*)([^*\n]+)(\*\*)""").findAll(raw).forEach { m ->
+            BOLD.findAll(raw).forEach { m ->
                 addStyle(SpanStyle(color = markerColor), m.range.first, m.range.first + 2)
                 addStyle(SpanStyle(fontWeight = FontWeight.Bold), m.range.first + 2, m.range.last - 1)
                 addStyle(SpanStyle(color = markerColor), m.range.last - 1, m.range.last + 1)
             }
             // Inline italic: *text* (not **)
-            Regex("""(?<!\*)(\*)([^*\n]+)(\*)(?!\*)""").findAll(raw).forEach { m ->
+            ITALIC.findAll(raw).forEach { m ->
                 addStyle(SpanStyle(color = markerColor), m.range.first, m.range.first + 1)
                 addStyle(SpanStyle(fontStyle = FontStyle.Italic), m.range.first + 1, m.range.last)
                 addStyle(SpanStyle(color = markerColor), m.range.last, m.range.last + 1)
             }
             // Inline code: `code`
-            Regex("""(`)([^`\n]+)(`)""").findAll(raw).forEach { m ->
+            INLINE_CODE.findAll(raw).forEach { m ->
                 addStyle(SpanStyle(color = markerColor), m.range.first, m.range.first + 1)
                 addStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, fontSize = 13.sp), m.range.first + 1, m.range.last)
                 addStyle(SpanStyle(color = markerColor), m.range.last, m.range.last + 1)
             }
             // Timestamps: [01:23] or [1:02:03]
-            Regex("""\[\d{1,2}:\d{2}(?::\d{2})?\]""").findAll(raw).forEach { m ->
+            TIMESTAMP.findAll(raw).forEach { m ->
                 addStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,

@@ -359,16 +359,18 @@ class SpeakrApi(
         return json.decodeFromString(raw)
     }
 
+    /** Changes to the own and the shared recordings since a cursor; without a cursor every recording. */
     suspend fun getRecordingChanges(cursor: String? = null, limit: Int = 100): RecordingsChangesResponseDto {
         val (_, raw) = executeRaw(
             "GET", "/recordings/changes",
-            query = mapOf("cursor" to cursor, "limit" to limit.toString()),
+            query = mapOf("cursor" to cursor, "limit" to limit.toString(), "scope" to "all"),
         )
         return json.decodeFromString(raw)
     }
 
     suspend fun getRecording(id: Long): RecordingDto {
-        val (_, raw) = executeRaw("GET", "/recordings/$id")
+        // The transcript is loaded on its own, with its timestamps
+        val (_, raw) = executeRaw("GET", "/recordings/$id", query = mapOf("include" to "summary,notes"))
         return decodeEntity(raw, "recording")
     }
 
@@ -490,13 +492,13 @@ class SpeakrApi(
         participants?.takeIf { it.isNotBlank() }?.let { multipart.addFormDataPart("participants", it) }
         if (keepAudioOnly) multipart.addFormDataPart("keep_audio_only", "true")
         autoSummarize?.let { multipart.addFormDataPart("auto_summarize", it.toString()) }
+        idempotencyKey?.let { multipart.addFormDataPart("idempotency_key", it) }
 
         val reqBuilder = Request.Builder().url(url)
             .header("Accept", "application/json")
             .post(multipart.build())
         val sentToken = tokenProvider()?.takeIf { it.isNotBlank() }
         sentToken?.let { reqBuilder.header("Authorization", "Bearer $it") }
-        idempotencyKey?.let { reqBuilder.header("Idempotency-Key", it) }
 
         client.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
@@ -1142,10 +1144,20 @@ class SpeakrApi(
         executeRaw("DELETE", "/internal-shares/$shareId")
     }
 
-    suspend fun listAttachments(recordingId: Long): List<AttachmentDto> = runCatching {
+    suspend fun listAttachments(recordingId: Long): List<AttachmentDto> {
         val (_, raw) = executeRaw("GET", "/recordings/$recordingId/attachments")
-        decodeList<AttachmentDto>(raw, "attachments")
-    }.getOrDefault(emptyList())
+        return decodeList(raw, "attachments")
+    }
+
+    suspend fun downloadAttachment(recordingId: Long, attachmentId: String, target: File) = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(attachmentDownloadUrl(recordingId, attachmentId))
+        authHeaders().forEach { (k, v) -> request.header(k, v) }
+        client.newCall(request.build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw ApiException(resp.code, null, "The file could not be downloaded (HTTP ${resp.code})")
+            target.parentFile?.mkdirs()
+            target.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+        }
+    }
 
     suspend fun uploadAttachment(recordingId: Long, file: File, mimeType: String): AttachmentDto =
         withContext(Dispatchers.IO) {
@@ -1187,10 +1199,10 @@ class SpeakrApi(
         executeRaw("DELETE", "/notifications/$notificationId")
     }
 
-    suspend fun listJobs(): List<JobStatusDto> = runCatching {
+    suspend fun listJobs(): List<JobStatusDto> {
         val (_, raw) = executeRaw("GET", "/jobs")
-        decodeList<JobStatusDto>(raw, "jobs")
-    }.getOrDefault(emptyList())
+        return decodeList(raw, "jobs")
+    }
 
     suspend fun retryJob(jobId: Long) {
         executeRaw("POST", "/jobs/$jobId/retry")

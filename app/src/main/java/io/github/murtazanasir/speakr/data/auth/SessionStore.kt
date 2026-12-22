@@ -29,6 +29,9 @@ data class StoredSession(
             (this.username == username || (this.email.isNotBlank() && this.email.equals(email, ignoreCase = true)))
 }
 
+/** The key without "_all" is of versions that read only a part of the recordings; without this value everything is read again. */
+private const val KEY_CURSOR = "changes_cursor_all"
+
 class SessionStore(context: Context) {
     private val prefs: SharedPreferences = createEncryptedPrefs(context)
 
@@ -60,7 +63,7 @@ class SessionStore(context: Context) {
         displayName = prefs.getString("display_name", "").orEmpty(),
         email = prefs.getString("email", "").orEmpty(),
         isAdmin = prefs.getBoolean("is_admin", false),
-        changesCursor = prefs.getString("changes_cursor", null),
+        changesCursor = prefs.getString(KEY_CURSOR, null),
     )
 
     fun save(session: StoredSession) {
@@ -71,13 +74,13 @@ class SessionStore(context: Context) {
             .putString("display_name", session.displayName)
             .putString("email", session.email)
             .putBoolean("is_admin", session.isAdmin)
-            .putString("changes_cursor", session.changesCursor)
+            .putString(KEY_CURSOR, session.changesCursor)
             .apply()
         _session.value = session
     }
 
     fun updateCursor(cursor: String?) {
-        prefs.edit().putString("changes_cursor", cursor).apply()
+        prefs.edit().putString(KEY_CURSOR, cursor).apply()
         _session.update { it.copy(changesCursor = cursor) }
     }
 

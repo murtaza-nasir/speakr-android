@@ -221,6 +221,7 @@ class ProcessingJobTracker(
     private val repository: SpeakrRepository,
     private val sessionStore: SessionStore,
     private val scope: CoroutineScope,
+    private val isInForeground: () -> Boolean = { true },
 ) {
     private val _jobs = MutableStateFlow<List<JobStatusDto>>(emptyList())
     val jobs: StateFlow<List<JobStatusDto>> = _jobs.asStateFlow()
@@ -260,6 +261,10 @@ class ProcessingJobTracker(
     private var hasActiveRecordingRow: Boolean = false
 
     private var pollLoopJob: Job? = null
+
+    // A recording can stay in a processing status without a job; the list is then read less and less often
+    private var staleSyncs = 0
+    private var nextStaleSyncAtMs = 0L
 
     fun setOpenRecordingId(recordingId: Long?) {
         openRecordingId = recordingId
@@ -338,9 +343,14 @@ class ProcessingJobTracker(
         pollLoopJob = scope.launch {
             try {
                 while (sessionStore.session.value.isSignedIn) {
-                    val fastCadence = openRecordingId != null &&
-                        (activeJobsByRecording.value.containsKey(openRecordingId) || _optimistic.value.containsKey(openRecordingId))
-                    delay(if (fastCadence) 2000L else 4000L)
+                    // In steps, so that a job started during a long wait is followed at once
+                    var waitedMs = 0L
+                    while (waitedMs < pollDelayMs()) {
+                        delay(1000L)
+                        waitedMs += 1000L
+                    }
+                    // ON_RESUME starts the loop again
+                    if (!isInForeground()) break
                     val stillActive = pollOnce(forceSyncIfNoActive = false)
                     if (!stillActive && !hasActiveRecordingRow && _optimistic.value.isEmpty()) {
                         break
@@ -351,6 +361,14 @@ class ProcessingJobTracker(
             }
         }
     }
+
+    private fun pollDelayMs(): Long {
+        val open = openRecordingId
+        val openIsActive = open != null && (activeJobsByRecording.value.containsKey(open) || _optimistic.value.containsKey(open))
+        return if (staleSyncs > 0) staleDelayMs() else if (openIsActive) 2000L else 4000L
+    }
+
+    private fun staleDelayMs(): Long = (4_000L shl staleSyncs.coerceAtMost(5)).coerceAtMost(60_000L)
 
     private suspend fun pollOnce(forceSyncIfNoActive: Boolean): Boolean {
         if (!sessionStore.session.value.isSignedIn) return false
@@ -370,7 +388,16 @@ class ProcessingJobTracker(
             recordingsToReload += currentOpen
         }
 
-        val needsStaleRowSync = !stillActive && hasActiveRecordingRow && diff.remainingOptimistic.isEmpty()
+        val stale = !stillActive && hasActiveRecordingRow && diff.remainingOptimistic.isEmpty()
+        val now = System.currentTimeMillis()
+        val needsStaleRowSync = stale && now >= nextStaleSyncAtMs
+        if (!stale) {
+            staleSyncs = 0
+            nextStaleSyncAtMs = 0L
+        } else if (needsStaleRowSync) {
+            staleSyncs++
+            nextStaleSyncAtMs = now + staleDelayMs()
+        }
         if (diff.shouldSyncAll || needsStaleRowSync || (forceSyncIfNoActive && !stillActive)) {
             // Fetch updated details & list into Room BEFORE clearing the live processing banner
             // so the UI transitions directly from "Generating..." to the fresh content with zero flicker.

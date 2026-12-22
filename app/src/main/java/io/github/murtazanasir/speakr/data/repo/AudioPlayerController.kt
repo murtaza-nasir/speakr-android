@@ -1,11 +1,17 @@
 package io.github.murtazanasir.speakr.data.repo
 
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.view.Surface
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,6 +89,42 @@ class AudioPlayerController(
         currentSurface = null
         surfaceOwnerRecordingId = null
         runCatching { player?.setSurface(null) }
+    }
+
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(speechAudioAttributes())
+        .setOnAudioFocusChangeListener { change ->
+            // A call or another player takes over; the system itself lowers the volume for short sounds
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pause()
+        }
+        .build()
+    private val headphonesRemoved = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = pause()
+    }
+    private var holdsAudio = false
+
+    private fun startPlaying(mp: MediaPlayer): Boolean {
+        if (audioManager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        if (!holdsAudio) {
+            holdsAudio = true
+            ContextCompat.registerReceiver(
+                context, headphonesRemoved, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        mp.start()
+        return true
+    }
+
+    private fun releaseAudio() {
+        if (!holdsAudio) return
+        holdsAudio = false
+        audioManager.abandonAudioFocusRequest(focusRequest)
+        context.unregisterReceiver(headphonesRemoved)
+    }
+
+    private fun pause() {
+        if (_state.value.isPlaying) togglePlayPause()
     }
 
     private val _state = MutableStateFlow(PlaybackState())
@@ -205,6 +247,7 @@ class AudioPlayerController(
                     val endMs = finished.duration.toLong().coerceAtLeast(0L)
                     _positionMs.value = endMs
                     _state.value = _state.value.copy(isPlaying = false, positionMs = endMs)
+                    releaseAudio()
                     tickerJob?.cancel()
                 }
                 setOnErrorListener { failed, _, _ ->
@@ -286,6 +329,7 @@ class AudioPlayerController(
                     val endMs = finished.duration.toLong().coerceAtLeast(0L)
                     _positionMs.value = endMs
                     _state.value = _state.value.copy(isPlaying = false, positionMs = endMs)
+                    releaseAudio()
                     tickerJob?.cancel()
                 }
                 setOnErrorListener { _, what, extra ->
@@ -324,12 +368,12 @@ class AudioPlayerController(
         if (initialPositionSec != null && initialPositionSec > 0 && dur > 0) {
             mp.seekTo((initialPositionSec * 1000).toInt().coerceIn(0, dur))
         }
-        mp.start()
+        val started = startPlaying(mp)
         val posMs = mp.currentPosition.toLong().coerceAtLeast(0L)
         _positionMs.value = posMs
         _state.value = _state.value.copy(
             isBuffering = false,
-            isPlaying = true,
+            isPlaying = started,
             durationMs = dur.toLong(),
             positionMs = posMs,
             videoWidth = if (vw > 0) vw else _state.value.videoWidth,
@@ -394,12 +438,12 @@ class AudioPlayerController(
         if (_state.value.isBuffering) return
         if (mp.isPlaying) {
             mp.pause()
+            releaseAudio()
             tickerJob?.cancel()
             val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
             _positionMs.value = pos
             _state.value = _state.value.copy(isPlaying = false, positionMs = pos)
-        } else {
-            mp.start()
+        } else if (startPlaying(mp)) {
             _state.value = _state.value.copy(isPlaying = true)
             startTicker()
         }
@@ -460,6 +504,7 @@ class AudioPlayerController(
     }
 
     private fun releasePlayer() {
+        releaseAudio()
         tickerJob?.cancel()
         runCatching {
             player?.setSurface(null)

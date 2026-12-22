@@ -104,7 +104,8 @@ class SpeakrApiTest {
             )
             assertEquals(99L, rec.id)
             val req = server.takeRequest()
-            assertEquals("idem-12345", req.getHeader("Idempotency-Key"))
+            val body = req.body.readUtf8()
+            assertTrue(Regex("name=\"idempotency_key\"[^-]*idem-12345").containsMatchIn(body))
             assertTrue(req.getHeader("Content-Type")?.startsWith("multipart/form-data") == true)
         } finally {
             tmp.delete()

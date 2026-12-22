@@ -1,5 +1,6 @@
 package io.github.murtazanasir.speakr.ui.shell
 
+import io.github.murtazanasir.speakr.data.recorder.RecordingService
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -278,8 +279,9 @@ private fun ActiveRecorderBanner(
                 color = palette.onDangerContainer,
                 modifier = Modifier.weight(1f),
             )
+            val live by RecordingService.state.collectAsState()
             Text(
-                text = formatDuration(state.elapsedMs / 1000.0),
+                text = formatDuration(live.elapsedMs / 1000.0),
                 style = MaterialTheme.typography.labelLarge.merge(MonoTextStyle),
                 color = palette.onDangerContainer,
             )

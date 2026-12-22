@@ -76,15 +76,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -387,7 +392,7 @@ fun TranscriptTabContent(
     isLoading: Boolean,
     activeJob: JobStatusDto? = null,
     recordingStatus: String = "COMPLETED",
-    currentPlaybackSec: Double?,
+    playbackSec: () -> Double?,
     onSeekToSec: (Double) -> Unit,
     onOpenSpeakers: (String?) -> Unit,
     onAutoIdentifySpeakers: () -> Unit,
@@ -424,8 +429,10 @@ fun TranscriptTabContent(
     val runs = remember(visibleSegments) { groupSegmentsIntoSpeakerRuns(visibleSegments) }
     val rows = remember(runs, speakerIndexMap) { buildTranscriptRows(runs, speakerIndexMap) }
 
-    val activeSegIdx = remember(segments, currentPlaybackSec) {
-        findActiveSegmentIndex(segments, currentPlaybackSec)
+    // Read through a derived state, so that the tab is drawn again only when the spoken line changes
+    val currentPlaybackSec by rememberUpdatedState(playbackSec)
+    val activeSegIdx by remember(segments) {
+        derivedStateOf { findActiveSegmentIndex(segments, currentPlaybackSec()) }
     }
     val activeRowIndex = remember(rows, activeSegIdx) {
         if (activeSegIdx < 0) -1
@@ -723,17 +730,11 @@ fun TranscriptTabContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(IntrinsicSize.Min)
-                                        .padding(bottom = if (row.isLastInRun) 4.dp else 1.dp),
+                                        .padding(bottom = if (row.isLastInRun) 4.dp else 1.dp)
+                                        // Quiet, steady left speaker rail (never flashes on/off)
+                                        .drawBehind { drawRect(railColor, Offset(4.dp.toPx(), 0f), Size(2.5.dp.toPx(), size.height)) }
+                                        .padding(start = 14.5.dp),
                                 ) {
-                                    // Quiet, steady left speaker rail (never flashes on/off)
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(start = 4.dp, end = 8.dp)
-                                            .width(2.5.dp)
-                                            .fillMaxHeight()
-                                            .background(railColor),
-                                    )
                                     if (editingIndex == segIdx) {
                                         Column(
                                             modifier = Modifier
@@ -828,7 +829,7 @@ fun TranscriptTabContent(
                         },
                         icon = { Icon(Icons.Outlined.MyLocation, null, Modifier.size(18.dp)) },
                         text = {
-                            val ts = currentPlaybackSec?.let { formatDuration(it) }
+                            val ts = currentPlaybackSec()?.let { formatDuration(it) }
                             Text(if (ts != null) "Follow · $ts" else "Jump to playing")
                         },
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -846,11 +847,15 @@ fun TranscriptTabContent(
 @Composable
 fun NotesTabContent(
     notes: String,
-    currentPlaybackSec: Double? = null,
+    playbackSec: () -> Double? = { null },
     onSaveNotes: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf(notes) }
     var dirty by remember { mutableStateOf(false) }
+    // Notes are saved when the tab or the recording is left
+    DisposableEffect(Unit) {
+        onDispose { if (dirty) onSaveNotes(draft) }
+    }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(notes) {
         if (!dirty) draft = notes
@@ -888,8 +893,8 @@ fun NotesTabContent(
             onValueChange = { draft = it; dirty = true },
             placeholder = "Write personal notes for this recording...",
             fillAvailableHeight = true,
-            timestampLabel = formatDuration(currentPlaybackSec ?: 0.0),
-            onInsertTimestamp = { "[${formatDuration(currentPlaybackSec ?: 0.0)}]" },
+            timestampLabel = formatDuration(playbackSec() ?: 0.0),
+            onInsertTimestamp = { "[${formatDuration(playbackSec() ?: 0.0)}]" },
             isFullscreen = false,
             onToggleFullscreen = { fullscreen = true },
             modifier = Modifier
@@ -921,8 +926,8 @@ fun NotesTabContent(
                         onValueChange = { draft = it; dirty = true },
                         placeholder = "Write personal notes for this recording...",
                         fillAvailableHeight = true,
-                        timestampLabel = formatDuration(currentPlaybackSec ?: 0.0),
-                        onInsertTimestamp = { "[${formatDuration(currentPlaybackSec ?: 0.0)}]" },
+                        timestampLabel = formatDuration(playbackSec() ?: 0.0),
+                        onInsertTimestamp = { "[${formatDuration(playbackSec() ?: 0.0)}]" },
                         isFullscreen = true,
                         onToggleFullscreen = { fullscreen = false },
                         modifier = Modifier

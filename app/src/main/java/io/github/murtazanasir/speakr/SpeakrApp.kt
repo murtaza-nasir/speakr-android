@@ -3,6 +3,8 @@ package io.github.murtazanasir.speakr
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.murtazanasir.speakr.data.api.SpeakrApi
 import io.github.murtazanasir.speakr.data.auth.AuthManager
 import io.github.murtazanasir.speakr.data.auth.SessionStore
@@ -66,10 +68,15 @@ class AppGraph(application: Application) {
         repository = repository,
         sessionStore = sessionStore,
         scope = appScope,
+        isInForeground = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
     )
     val audioPlayer = AudioPlayerController(context = application, okHttp = sharedOkHttp)
 
     init {
+        repository.onEditQueued = {
+            appScope.launch { SyncAndUploadWorker.enqueue(application, prefs.prefs.first().wifiOnlyUpload) }
+        }
+        appScope.launch { audioPlayer.setSpeed(prefs.prefs.first().playbackSpeed) }
         authManager.onAccountChanged = {
             withContext(Dispatchers.Main) {
                 jobTracker.reset()

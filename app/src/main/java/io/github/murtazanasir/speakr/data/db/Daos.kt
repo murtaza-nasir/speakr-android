@@ -54,6 +54,9 @@ interface RecordingDetailDao {
     @Query("DELETE FROM recording_details WHERE recordingId = :recordingId")
     suspend fun delete(recordingId: Long)
 
+    @Query("DELETE FROM recording_details WHERE recordingId NOT IN (SELECT id FROM recordings)")
+    suspend fun deleteOrphans()
+
     @Query("DELETE FROM recording_details")
     suspend fun clearAll()
 }
@@ -140,6 +143,9 @@ interface LocalUploadDao {
 
     @Query("SELECT * FROM local_uploads WHERE status IN ('QUEUED', 'FAILED') ORDER BY createdAtMs ASC")
     suspend fun getPending(): List<LocalUploadEntity>
+
+    @Query("SELECT * FROM local_uploads WHERE idempotencyKey = :key")
+    suspend fun get(key: String): LocalUploadEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(upload: LocalUploadEntity)

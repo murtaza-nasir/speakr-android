@@ -23,8 +23,10 @@ class SyncAndUploadWorker(
         return try {
             repo.drainOutbox()
             repo.uploadPendingLocalRecordings()
-            // An upload that did not reach the server is still queued and is tried again later
-            if (app.graph.sessionStore.session.value.isSignedIn && repo.hasQueuedUploads()) Result.retry() else Result.success()
+            // What did not reach the server is still queued and is tried again later
+            if (app.graph.sessionStore.session.value.isSignedIn && (repo.hasQueuedUploads() || repo.hasQueuedEdits())) Result.retry() else Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.retry()
         }

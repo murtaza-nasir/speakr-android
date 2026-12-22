@@ -218,6 +218,7 @@ fun applyRecordingFilters(
 fun RecordingsListPane(
     recordings: List<RecordingItem>,
     localUploads: List<LocalUploadEntity>,
+    isLoading: Boolean = false,
     folders: List<FolderEntity>,
     tags: List<TagEntity>,
     speakers: List<SpeakerEntity> = emptyList(),
@@ -754,7 +755,9 @@ fun RecordingsListPane(
 
         val activeUploads = localUploads.filter { it.status != "UPLOADED" }
 
-        if (filtered.isEmpty() && activeUploads.isEmpty()) {
+        if (isLoading) {
+            Spacer(Modifier.weight(1f))
+        } else if (filtered.isEmpty() && activeUploads.isEmpty()) {
             EmptyStateView(
                 icon = Icons.Outlined.GraphicEq,
                 title = if (filter.hasActiveFilters || filter.query.isNotBlank()) "No matching recordings" else "No recordings yet",

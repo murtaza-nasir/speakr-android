@@ -286,7 +286,7 @@ data class PaginationDto(
     val page: Int = 1,
     @SerialName("per_page") val perPage: Int = 50,
     val total: Int = 0,
-    val pages: Int = 1,
+    @SerialName("total_pages") val pages: Int = 1,
     @SerialName("has_next") val hasNext: Boolean = false,
     @SerialName("has_prev") val hasPrev: Boolean = false,
 )

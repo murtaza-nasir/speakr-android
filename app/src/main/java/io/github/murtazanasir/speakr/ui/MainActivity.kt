@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -17,7 +18,6 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.WindowInfoTracker
 import io.github.murtazanasir.speakr.SpeakrApp
-import io.github.murtazanasir.speakr.data.prefs.UserPrefs
 import io.github.murtazanasir.speakr.ui.look.SpeakrTheme
 import io.github.murtazanasir.speakr.ui.shell.AdaptiveLayoutState
 import io.github.murtazanasir.speakr.ui.shell.AppRoot
@@ -38,11 +38,12 @@ class MainActivity : ComponentActivity() {
     private val incomingLaunch = MutableStateFlow<IncomingLaunch?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splash = installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        handleIntent(intent)
+        // A recreated activity has handled its intent already
+        if (savedInstanceState == null) handleIntent(intent)
 
         lifecycleScope.launch {
             WindowInfoTracker.getOrCreate(this@MainActivity)
@@ -54,8 +55,13 @@ class MainActivity : ComponentActivity() {
 
         val graph = (application as SpeakrApp).graph
 
+        // Keep the splash screen until the chosen theme is known
+        var ready = false
+        splash.setKeepOnScreenCondition { !ready }
         setContent {
-            val prefs by graph.prefs.prefs.collectAsState(initial = UserPrefs())
+            val loadedPrefs by graph.prefs.prefs.collectAsState(initial = null)
+            val prefs = loadedPrefs ?: return@setContent
+            SideEffect { ready = true }
             val posture by foldingPosture.collectAsState()
             val launch by incomingLaunch.collectAsState()
 

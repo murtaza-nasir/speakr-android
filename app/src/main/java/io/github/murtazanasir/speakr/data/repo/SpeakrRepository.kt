@@ -22,6 +22,9 @@ import io.github.murtazanasir.speakr.data.db.SpeakerEntity
 import io.github.murtazanasir.speakr.data.db.SpeakrDatabase
 import io.github.murtazanasir.speakr.data.db.TagEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -29,6 +32,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -39,7 +43,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+import androidx.compose.runtime.Immutable
 
+@Immutable
 data class RecordingItem(
     val id: Long,
     val title: String,
@@ -114,6 +120,11 @@ class SpeakrRepository(
 ) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val uploadMutex = Mutex()
+    private val syncMutex = Mutex()
+    private val editMutex = Mutex()
+
+    /** Called when an edit could not be sent and waits in the outbox. */
+    var onEditQueued: () -> Unit = {}
 
     private val _capabilities = MutableStateFlow(CapabilitiesDto())
     val capabilities: StateFlow<CapabilitiesDto> = _capabilities.asStateFlow()
@@ -123,6 +134,7 @@ class SpeakrRepository(
 
     val recordings: Flow<List<RecordingItem>> = db.recordingDao().observeAll()
         .map { list -> list.map { it.toDomain() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
 
     val folders: Flow<List<FolderEntity>> = db.folderDao().observeAll()
@@ -143,6 +155,10 @@ class SpeakrRepository(
 
     suspend fun syncAll(fullRefresh: Boolean = false) {
         if (!sessionStore.session.value.isSignedIn) return
+        syncMutex.withLock { withContext(Dispatchers.Default) { syncNow(fullRefresh) } }
+    }
+
+    private suspend fun syncNow(fullRefresh: Boolean) {
         _isSyncing.value = true
         try {
             drainOutbox()
@@ -168,108 +184,92 @@ class SpeakrRepository(
             db.localUploadDao().clearUploaded()
 
             val cursor = if (fullRefresh) null else sessionStore.session.value.changesCursor
-            if (cursor != null && _capabilities.value.changesFeedEnabled) {
-                syncDelta(cursor)
+            if (_capabilities.value.changesFeedEnabled) {
+                try {
+                    syncFromChanges(cursor)
+                } catch (e: ApiException) {
+                    // The server no longer knows this cursor; everything is read again
+                    if (cursor == null || (e.statusCode != 410 && e.statusCode != 400)) throw e
+                    syncFromChanges(null)
+                }
             } else {
-                syncFullRecordings()
+                syncFromPages()
             }
+            db.recordingDetailDao().deleteOrphans()
         } finally {
             _isSyncing.value = false
         }
     }
 
-    private suspend fun syncDelta(startCursor: String) {
-        var cursor: String? = startCursor
-        var hasMore = true
-        while (hasMore) {
-            val resp = api.getRecordingChanges(cursor = cursor, limit = 100)
-            val upserts = mutableListOf<RecordingEntity>()
-            val deletes = mutableListOf<Long>()
-            resp.changes.forEach { change ->
-                if (change.type == "delete") {
-                    deletes.add(change.id)
-                } else {
-                    change.recording?.let { upserts.add(it.toEntity()) }
-                }
+    /** Without a cursor the feed lists every recording, and the local list is replaced at the end. */
+    private suspend fun syncFromChanges(startCursor: String?) {
+        val all = if (startCursor == null) LinkedHashMap<Long, RecordingEntity>() else null
+        var cursor = startCursor
+        do {
+            val resp = api.getRecordingChanges(cursor = cursor, limit = if (all != null) 500 else 100)
+            val upserts = resp.changes.filter { it.type != "delete" }.mapNotNull { it.recording?.toEntity() }
+            val deletes = resp.changes.filter { it.type == "delete" }.map { it.id }
+            if (all != null) {
+                upserts.forEach { all[it.id] = it }
+                deletes.forEach { all.remove(it) }
+            } else {
+                if (upserts.isNotEmpty()) db.recordingDao().upsertAll(upserts)
+                if (deletes.isNotEmpty()) db.recordingDao().deleteByIds(deletes)
             }
-            if (upserts.isNotEmpty()) db.recordingDao().upsertAll(upserts)
-            if (deletes.isNotEmpty()) db.recordingDao().deleteByIds(deletes)
-            cursor = resp.nextCursor
-            hasMore = resp.hasMore && !cursor.isNullOrBlank()
+            val next = resp.nextCursor?.takeIf { it.isNotBlank() }
+            val more = resp.hasMore && next != null && next != cursor
+            cursor = next ?: cursor
+        } while (more)
+        if (all != null) {
+            // The feed leaves out the last seconds; a recording just uploaded is on the first page of the list
+            api.listRecordings(page = 1, perPage = 100, scope = "all").recordings.forEach { all[it.id] = it.toEntity() }
+            db.recordingDao().replaceAll(all.values.toList())
         }
-        if (!cursor.isNullOrBlank()) {
-            sessionStore.updateCursor(cursor)
-        }
+        cursor?.let { sessionStore.updateCursor(it) }
     }
 
-    private suspend fun syncFullRecordings() {
-        val all = mutableListOf<RecordingEntity>()
+    private suspend fun syncFromPages() {
         val first = api.listRecordings(page = 1, perPage = 100, scope = "all")
-        all.addAll(first.recordings.map { it.toEntity() })
-        val totalPages = (first.pagination?.pages ?: first.pages).coerceAtMost(10)
-        if (totalPages > 1 && first.recordings.isNotEmpty()) {
-            // Fetch remaining pages in bounded parallel batches of 3 to cut multi-page sync latency.
-            for (batch in (2..totalPages).chunked(3)) {
-                val batchResults = coroutineScope {
-                    batch.map { page ->
-                        async { api.listRecordings(page = page, perPage = 100, scope = "all") }
-                    }.awaitAll()
-                }
-                batchResults.forEach { resp ->
-                    all.addAll(resp.recordings.map { it.toEntity() })
-                }
-            }
+        val all = first.recordings.toMutableList()
+        for (batch in (2..(first.pagination?.pages ?: first.pages)).chunked(3)) {
+            all += coroutineScope {
+                batch.map { page -> async { api.listRecordings(page = page, perPage = 100, scope = "all").recordings } }.awaitAll()
+            }.flatten()
         }
-        db.recordingDao().replaceAll(all)
-        // Capture current cursor for subsequent delta syncs
-        runCatching {
-            val delta = api.getRecordingChanges(cursor = null, limit = 1)
-            if (!delta.nextCursor.isNullOrBlank()) {
-                sessionStore.updateCursor(delta.nextCursor)
-            }
-        }
+        db.recordingDao().replaceAll(all.map { it.toEntity() })
     }
 
-    suspend fun loadRecordingDetail(recordingId: Long): RecordingDetail {
+    /** Loads a recording from the server; a part that cannot be loaded keeps its saved value. */
+    suspend fun loadRecordingDetail(recordingId: Long) = withContext(Dispatchers.Default) {
         val existing = db.recordingDetailDao().get(recordingId)
-        val rec = runCatching { api.getRecording(recordingId) }.getOrNull()
-        rec?.let { db.recordingDao().upsert(it.toEntity()) }
-
-        return coroutineScope {
+        coroutineScope {
+            val recJob = async { runCatching { api.getRecording(recordingId) }.getOrNull() }
             val transcriptJob = async { runCatching { api.getTranscript(recordingId) }.getOrNull() }
-            val translatedJob = async {
-                if (rec?.hasTranslation == true) runCatching { api.getTranscript(recordingId, translated = true) }.getOrNull()
-                else null
-            }
-            val summaryJob = async { runCatching { api.getSummary(recordingId) }.getOrNull() }
-            val notesJob = async { runCatching { api.getNotes(recordingId) }.getOrNull() }
-            val peaksJob = async {
-                if (rec?.isAudioRemoved == true) null else api.getPeaks(recordingId)
-            }
-            val eventsJob = async { runCatching { api.getRecordingEvents(recordingId) }.getOrDefault(emptyList()) }
-            val attachmentsJob = async { api.listAttachments(recordingId) }
+            val peaksJob = async { if (existing?.peaksJson == null) api.getPeaks(recordingId)?.peaks else null }
+            val attachmentsJob = async { runCatching { api.listAttachments(recordingId) }.getOrNull() }
 
-            val transcript = transcriptJob.await()
-            val translated = translatedJob.await()
-            val summary = summaryJob.await()?.summary ?: rec?.summary ?: existing?.summaryMarkdown.orEmpty()
-            val notes = notesJob.await()?.notes ?: rec?.notes ?: existing?.notesMarkdown.orEmpty()
-            val peaks = peaksJob.await()?.peaks ?: emptyList()
-            val events = eventsJob.await()
-            val attachments = attachmentsJob.await()
-
+            val rec = recJob.await()
+            if (rec != null) {
+                val row = db.recordingDao().getById(recordingId)
+                db.recordingDao().upsert(if (row != null) mergeRecordingDetail(row, rec.toEntity()) else rec.toEntity())
+            }
+            val translated = if (rec?.transcriptionTranslationLanguage != null) {
+                runCatching { api.getTranscript(recordingId, translated = true) }.getOrNull()
+            } else {
+                null
+            }
             val entity = RecordingDetailEntity(
                 recordingId = recordingId,
-                transcriptJson = transcript?.let { json.encodeToString(it) } ?: existing?.transcriptJson,
+                transcriptJson = transcriptJob.await()?.let { json.encodeToString(it) } ?: existing?.transcriptJson,
                 translatedTranscriptJson = translated?.let { json.encodeToString(it) } ?: existing?.translatedTranscriptJson,
-                summaryMarkdown = summary,
-                notesMarkdown = notes,
-                peaksJson = if (peaks.isNotEmpty()) json.encodeToString(peaks) else existing?.peaksJson,
-                eventsJson = json.encodeToString(events),
-                attachmentsJson = json.encodeToString(attachments),
+                summaryMarkdown = if (rec != null) rec.summary.orEmpty() else existing?.summaryMarkdown.orEmpty(),
+                notesMarkdown = if (rec != null) rec.notes.orEmpty() else existing?.notesMarkdown.orEmpty(),
+                peaksJson = peaksJob.await()?.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) } ?: existing?.peaksJson,
+                eventsJson = rec?.let { json.encodeToString(it.events) } ?: existing?.eventsJson,
+                attachmentsJson = attachmentsJob.await()?.let { json.encodeToString(it) } ?: existing?.attachmentsJson,
                 syncedAtEpochMs = System.currentTimeMillis(),
             )
-            db.recordingDetailDao().upsert(entity)
-            entity.toDomain()
+            if (entity != existing?.copy(syncedAtEpochMs = entity.syncedAtEpochMs)) db.recordingDetailDao().upsert(entity)
         }
     }
 
@@ -283,6 +283,7 @@ class SpeakrRepository(
             opType = "UPDATE_RECORDING",
             recordingId = recordingId,
             payloadJson = json.encodeToString(PatchRecordingPayload(isHighlighted = next)),
+            undo = { db.recordingDao().upsert(current) },
         ) { key ->
             val updated = api.updateRecording(recordingId, isHighlighted = next, idempotencyKey = key)
             upsertMergedPatch(recordingId, updated)
@@ -297,6 +298,7 @@ class SpeakrRepository(
             opType = "UPDATE_RECORDING",
             recordingId = recordingId,
             payloadJson = json.encodeToString(PatchRecordingPayload(isInbox = next)),
+            undo = { db.recordingDao().upsert(current) },
         ) { key ->
             val updated = api.updateRecording(recordingId, isInbox = next, idempotencyKey = key)
             upsertMergedPatch(recordingId, updated)
@@ -311,6 +313,7 @@ class SpeakrRepository(
             opType = "UPDATE_RECORDING",
             recordingId = recordingId,
             payloadJson = json.encodeToString(PatchRecordingPayload(isArchived = next)),
+            undo = { db.recordingDao().upsert(current) },
         ) { key ->
             val updated = api.updateRecording(recordingId, isArchived = next, idempotencyKey = key)
             upsertMergedPatch(recordingId, updated)
@@ -324,6 +327,7 @@ class SpeakrRepository(
             opType = "UPDATE_RECORDING",
             recordingId = recordingId,
             payloadJson = json.encodeToString(PatchRecordingPayload(title = title)),
+            undo = { db.recordingDao().upsert(current) },
         ) { key ->
             val updated = api.updateRecording(recordingId, title = title, idempotencyKey = key)
             upsertMergedPatch(recordingId, updated)
@@ -345,6 +349,7 @@ class SpeakrRepository(
             payloadJson = json.encodeToString(
                 PatchRecordingPayload(folderId = folder?.id, clearFolder = folder == null),
             ),
+            undo = { db.recordingDao().upsert(current) },
         ) { key ->
             val updated = api.updateRecording(
                 recordingId,
@@ -364,6 +369,7 @@ class SpeakrRepository(
             opType = "UPDATE_NOTES",
             recordingId = recordingId,
             payloadJson = json.encodeToString(TextPayload(notes)),
+            undo = { db.recordingDetailDao().upsert(detail) },
         ) {
             api.updateNotes(recordingId, notes)
         }
@@ -377,6 +383,7 @@ class SpeakrRepository(
             opType = "UPDATE_SUMMARY",
             recordingId = recordingId,
             payloadJson = json.encodeToString(TextPayload(summary)),
+            undo = { db.recordingDetailDao().upsert(detail) },
         ) {
             api.updateSummary(recordingId, summary)
         }
@@ -392,18 +399,25 @@ class SpeakrRepository(
             opType = "SET_TAGS",
             recordingId = recordingId,
             payloadJson = json.encodeToString(TagsPayload(tagIds)),
+            undo = { if (current != null) db.recordingDao().upsert(current) },
         ) {
             api.setRecordingTags(recordingId, tagIds)
         }
     }
 
     suspend fun deleteRecording(recordingId: Long) {
+        val row = db.recordingDao().getById(recordingId)
+        val detail = db.recordingDetailDao().get(recordingId)
         db.recordingDao().deleteById(recordingId)
         db.recordingDetailDao().delete(recordingId)
         executeOrQueue(
             opType = "DELETE_RECORDING",
             recordingId = recordingId,
             payloadJson = "{}",
+            undo = {
+                row?.let { db.recordingDao().upsert(it) }
+                detail?.let { db.recordingDetailDao().upsert(it) }
+            },
         ) {
             api.deleteRecording(recordingId)
         }
@@ -503,6 +517,9 @@ class SpeakrRepository(
             val nextStatus = if (isPermanentRejection(e.statusCode)) "FAILED" else "QUEUED"
             db.localUploadDao().updateStatus(item.idempotencyKey, nextStatus, e.message ?: "Upload failed")
             Result.failure(e)
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { db.localUploadDao().updateStatus(item.idempotencyKey, "QUEUED") }
+            throw e
         } catch (e: Exception) {
             // Network/IO failure -> keep QUEUED so WorkManager retries automatically when back online
             db.localUploadDao().updateStatus(item.idempotencyKey, "QUEUED", e.message ?: "Waiting for server connection")
@@ -513,7 +530,7 @@ class SpeakrRepository(
     suspend fun hasQueuedUploads(): Boolean = db.localUploadDao().observeAll().first().any { it.status == "QUEUED" || it.status == "UPLOADING" }
 
     suspend fun removeLocalUpload(idempotencyKey: String) {
-        val existing = db.localUploadDao().getPending().firstOrNull { it.idempotencyKey == idempotencyKey }
+        val existing = db.localUploadDao().get(idempotencyKey)
         db.localUploadDao().delete(idempotencyKey)
         existing?.filePath?.let { path -> runCatching { File(path).delete() } }
     }
@@ -522,9 +539,17 @@ class SpeakrRepository(
         db.localUploadDao().clearUploaded()
     }
 
-    suspend fun drainOutbox(): Int {
+    /** Sends the waiting edits in the order in which they were made. */
+    suspend fun drainOutbox(): Int = editMutex.withLock { drainLocked() }
+
+    suspend fun hasQueuedEdits(): Boolean = db.pendingOpDao().getAll().isNotEmpty()
+
+    private suspend fun drainLocked(): Int {
         var drained = 0
+        // After a failed edit the later ones of the same recording wait, or the older text would be sent last
+        val blocked = mutableSetOf<Long>()
         for (op in db.pendingOpDao().getAll()) {
+            if (op.recordingId in blocked) continue
             try {
                 when (op.opType) {
                     "UPDATE_RECORDING" -> {
@@ -563,49 +588,56 @@ class SpeakrRepository(
                     db.pendingOpDao().delete(op.opId)
                 } else {
                     db.pendingOpDao().recordFailure(op.opId, e.message)
+                    blocked += op.recordingId
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 db.pendingOpDao().recordFailure(op.opId, e.message ?: "Network error")
+                blocked += op.recordingId
             }
         }
         return drained
     }
 
+    /** undo: puts the local value back when the server refuses the edit; the refusal is then thrown. */
     private suspend fun executeOrQueue(
         opType: String,
         recordingId: Long,
         payloadJson: String,
+        undo: suspend () -> Unit = {},
         remoteAction: suspend (idempotencyKey: String) -> Unit,
-    ) {
+    ) = editMutex.withLock {
         val key = UUID.randomUUID().toString()
+        suspend fun queue(error: String?) = db.pendingOpDao().insert(
+            PendingOpEntity(
+                idempotencyKey = key,
+                opType = opType,
+                recordingId = recordingId,
+                payloadJson = payloadJson,
+                createdAtMs = System.currentTimeMillis(),
+                lastError = error,
+            ),
+        )
+        if (db.pendingOpDao().getAll().any { it.recordingId == recordingId }) {
+            queue(null)
+            drainLocked()
+            if (hasQueuedEdits()) onEditQueued()
+            return@withLock
+        }
         try {
             remoteAction(key)
-        } catch (e: ApiException) {
-            if (!isPermanentRejection(e.statusCode)) {
-                db.pendingOpDao().insert(
-                    PendingOpEntity(
-                        idempotencyKey = key,
-                        opType = opType,
-                        recordingId = recordingId,
-                        payloadJson = payloadJson,
-                        createdAtMs = System.currentTimeMillis(),
-                        lastError = e.message,
-                    ),
-                )
-            } else {
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { queue(null) }
+            onEditQueued()
+            throw e
+        } catch (e: Exception) {
+            if (e is ApiException && isPermanentRejection(e.statusCode)) {
+                undo()
                 throw e
             }
-        } catch (e: Exception) {
-            db.pendingOpDao().insert(
-                PendingOpEntity(
-                    idempotencyKey = key,
-                    opType = opType,
-                    recordingId = recordingId,
-                    payloadJson = payloadJson,
-                    createdAtMs = System.currentTimeMillis(),
-                    lastError = e.message,
-                ),
-            )
+            queue(e.message)
+            onEditQueued()
         }
     }
 
@@ -647,7 +679,7 @@ class SpeakrRepository(
         tagsJson = json.encodeToString(tags),
         hasTranscription = hasTranscription || !transcription.isNullOrBlank(),
         hasSummary = hasSummary || !summary.isNullOrBlank(),
-        hasTranslation = hasTranslation || !transcriptionTranslation.isNullOrBlank(),
+        hasTranslation = hasTranslation || transcriptionTranslationLanguage != null || !transcriptionTranslation.isNullOrBlank(),
         isInbox = isInbox,
         isHighlighted = isHighlighted,
         isArchived = isArchived,
@@ -760,6 +792,16 @@ class SpeakrRepository(
  */
 internal fun isPermanentRejection(statusCode: Int): Boolean =
     statusCode in 400..499 && statusCode != 401 && statusCode != 408 && statusCode != 429
+
+/** The answer for one recording has no owner, share, attachment or translation flags; those of the list row stay. */
+internal fun mergeRecordingDetail(row: RecordingEntity, fresh: RecordingEntity): RecordingEntity = fresh.copy(
+    hasTranscription = row.hasTranscription,
+    isShared = row.isShared,
+    ownerName = row.ownerName,
+    sharePermission = row.sharePermission,
+    attachmentCount = row.attachmentCount,
+    summaryPreview = row.summaryPreview,
+)
 
 internal fun mergeRecordingPatch(existing: RecordingEntity, dto: RecordingDto): RecordingEntity {
     val resolvedFolderId = dto.folderId ?: dto.folder?.id

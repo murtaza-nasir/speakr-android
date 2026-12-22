@@ -1448,17 +1448,14 @@ private fun DetailTabBody(
             onCopy = onCopyText,
         )
         DetailTab.TRANSCRIPT -> {
-            val currentPlaybackSec = if (isThisPlaying) {
-                (positionMsFlow?.collectAsState()?.value ?: fallbackPlaybackMs) / 1000.0
-            } else {
-                null
-            }
+            val positionMs = positionMsFlow?.collectAsState()
+            val playbackSec = { if (isThisPlaying) (positionMs?.value ?: fallbackPlaybackMs) / 1000.0 else null }
             TranscriptTabContent(
                 detail = detail,
                 isLoading = isLoading,
                 activeJob = activeJob,
                 recordingStatus = recording.status,
-                currentPlaybackSec = currentPlaybackSec,
+                playbackSec = playbackSec,
                 onSeekToSec = onSeekToSec,
                 onOpenSpeakers = onOpenSpeakers,
                 onAutoIdentifySpeakers = onAutoIdentifySpeakers,
@@ -1468,14 +1465,11 @@ private fun DetailTabBody(
             )
         }
         DetailTab.NOTES -> {
-            val currentPlaybackSec = if (isThisPlaying) {
-                (positionMsFlow?.collectAsState()?.value ?: fallbackPlaybackMs) / 1000.0
-            } else {
-                null
-            }
+            val positionMs = positionMsFlow?.collectAsState()
+            val playbackSec = { if (isThisPlaying) (positionMs?.value ?: fallbackPlaybackMs) / 1000.0 else null }
             NotesTabContent(
                 notes = detail?.notesMarkdown.orEmpty(),
-                currentPlaybackSec = currentPlaybackSec,
+                playbackSec = playbackSec,
                 onSaveNotes = onSaveNotes,
             )
         }
