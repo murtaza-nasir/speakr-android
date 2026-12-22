@@ -433,9 +433,12 @@ fun AppRoot(
             }
             if (launch.sharedUris.isNotEmpty()) {
                 selectedTab = SpeakrTab.RECORD
+                var unreadable = 0
                 for (uri in launch.sharedUris) {
                     val copied = copyUriToLocalFile(ctx, uri)
-                    if (copied != null) {
+                    if (copied == null) {
+                        unreadable++
+                    } else {
                         val mime = ctx.contentResolver.getType(uri) ?: "audio/mpeg"
                         graph.repository.queueLocalUpload(
                             file = copied,
@@ -448,9 +451,12 @@ fun AppRoot(
                         )
                     }
                 }
-                SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
-                snackbar.showSnackbar("Shared audio queued for upload")
-                runCatching { graph.repository.uploadPendingLocalRecordings() }
+                if (unreadable > 0) launch { snackbar.showSnackbar(unreadableFilesMessage(unreadable)) }
+                if (unreadable < launch.sharedUris.size) {
+                    SyncAndUploadWorker.enqueue(ctx, prefs.wifiOnlyUpload)
+                    snackbar.showSnackbar("Shared audio queued for upload")
+                    runCatching { graph.repository.uploadPendingLocalRecordings() }
+                }
             }
         }
     }
@@ -502,6 +508,8 @@ fun AppRoot(
                     queuedKeys.add(entity.idempotencyKey)
                 }
             }
+            val unreadable = uris.size - queuedKeys.size
+            if (unreadable > 0) launch { snackbar.showSnackbar(unreadableFilesMessage(unreadable)) }
             if (queuedKeys.isNotEmpty()) {
                 if (canUploadImmediately(ctx, prefs.wifiOnlyUpload)) {
                     val uploaded = queuedKeys.mapNotNull { key ->
@@ -540,6 +548,9 @@ fun AppRoot(
                 }
             } else {
                 isUploadingClip = false
+                // Nothing was added, so the typed title and notes are put back.
+                if (captureTitle.isBlank()) captureTitle = snapshotTitle
+                if (captureNotes.isBlank()) captureNotes = snapshotNotes
             }
         }
     }
@@ -566,7 +577,11 @@ fun AppRoot(
         val recId = selectedRecordingId ?: return@rememberLauncherForActivityResult
         if (uri != null) {
             scope.launch {
-                val file = copyUriToLocalFile(ctx, uri) ?: return@launch
+                val file = copyUriToLocalFile(ctx, uri)
+                if (file == null) {
+                    snackbar.showSnackbar(unreadableFilesMessage(1))
+                    return@launch
+                }
                 val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
                 runCatching {
                     graph.api.uploadAttachment(recId, file, mime)
@@ -2056,7 +2071,14 @@ private fun isVideoMediaUri(context: Context, uri: Uri, mimeType: String?): Bool
     return ext in setOf("mp4", "mov", "mkv", "webm", "avi", "m4v", "3gp", "wmv", "flv")
 }
 
-private suspend fun copyUriToLocalFile(context: Context, uri: Uri): File? = withContext(Dispatchers.IO) {
+/** Shown when shared, imported or attached files cannot be read, for example without permission. */
+internal fun unreadableFilesMessage(count: Int): String =
+    if (count == 1) "The file could not be read and was not added"
+    else "$count files could not be read and were not added"
+
+/** Copies the file into the app's own storage. Returns null, and leaves nothing behind, if it cannot be read. */
+internal suspend fun copyUriToLocalFile(context: Context, uri: Uri): File? = withContext(Dispatchers.IO) {
+    var dest: File? = null
     runCatching {
         var displayName = "imported_audio.m4a"
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -2066,12 +2088,16 @@ private suspend fun copyUriToLocalFile(context: Context, uri: Uri): File? = with
         }
         val dir = File(context.filesDir, "recordings").apply { mkdirs() }
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val dest = File(dir, "${System.currentTimeMillis()}_$safeName")
+        val target = File(dir, "${System.currentTimeMillis()}_$safeName")
         context.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { out -> input.copyTo(out) }
-        } ?: return@withContext null
-        dest
-    }.getOrNull()
+            dest = target
+            target.outputStream().use { out -> input.copyTo(out) }
+            target
+        }
+    }.getOrElse {
+        dest?.delete()
+        null
+    }
 }
 
 private fun canUploadImmediately(context: Context, wifiOnly: Boolean): Boolean {

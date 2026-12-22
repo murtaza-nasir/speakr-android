@@ -34,8 +34,8 @@ android {
         applicationId = appId
         minSdk = 29
         targetSdk = 35
-        versionCode = System.getenv("SPEAKR_VERSION_CODE")?.toIntOrNull() ?: 3
-        versionName = System.getenv("SPEAKR_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.2"
+        versionCode = System.getenv("SPEAKR_VERSION_CODE")?.toIntOrNull() ?: 4
+        versionName = System.getenv("SPEAKR_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = appId
         vectorDrawables.useSupportLibrary = true
